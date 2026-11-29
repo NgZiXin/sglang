@@ -23,10 +23,21 @@ class WanChaiKVCache:
         if not request.do_classifier_free_guidance or request.cfg_gate_step != 1.0:
             raise ValueError("Wan CHAI requires both CFG branches at every step")
         if any(getattr(request, flag, False) for flag in (
-            "enable_teacache", "enable_cache_dit", "enable_spectrum",
+            "enable_teacache", "enable_spectrum",
             "wan_resume_latent", "wan_init_latent_path",
         )):
             raise ValueError("Wan CHAI requires full inference without other caches")
+        if getattr(request, "enable_cache_dit", False):
+            # DBCache must execute block 0 so K/V insertion still runs every step.
+            params = getattr(request, "cache_dit_params", None) or {}
+            fn = params.get("Fn_compute_blocks")
+            if (config.get("allow_cache_dit") is not True
+                    or config.get("mode") != "reuse"
+                    or type(fn) is not int or fn < 1):
+                raise ValueError(
+                    "Wan CHAI with Cache-DiT requires explicit allow_cache_dit, "
+                    "reuse mode, and Fn_compute_blocks >= 1"
+                )
         if request.progressive_mode != "fullres":
             raise ValueError("Wan CHAI requires fullres generation")
         cache_id = config.get("cache_id")
