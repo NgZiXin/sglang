@@ -21,12 +21,13 @@ SEED=42
 HEIGHT=480
 WIDTH=832
 STEPS_A=50
-STEPS_B="${STEPS_B:-10}"
+STEPS_B="${STEPS_B:-50}"
 # One-based source evaluation, not the scheduler timestep. With flow shift 8,
 # step 48/50 is a lower-noise anchor (not a clean-video forward pass).
 SOURCE_Q_STEP="${SOURCE_Q_STEP:-48}"
-TARGET_Q_START="${TARGET_Q_START:-2}"
-TARGET_Q_END="${TARGET_Q_END:-6}"
+# Wan paper setting: first 60% of target evaluations (1..30 of 50).
+TARGET_Q_START="${TARGET_Q_START:-1}"
+TARGET_Q_END="${TARGET_Q_END:-$((STEPS_B * 3 / 5))}"
 # One-based inclusive layers: 20..30 corresponds to Python blocks[19:30].
 Q_LAYER_START=20
 Q_LAYER_END=30

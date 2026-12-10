@@ -1,7 +1,8 @@
 """Single-GPU Wan cross-request Q injection, isolated from production code.
 
 Runs A at 50 steps and retains one source step's conditional self-attention Q.
-Compares B at 50 steps, B at fewer steps, and the same fewer steps with Q reuse.
+Compares B without and with Q reuse at the configured target step count.
+Adds a separate full-step B baseline only when the target uses fewer steps.
 Q is captured/replaced after QK norm and RoPE, immediately before attention.
 K, V, cross-attention, and the negative CFG branch always run normally.
 
@@ -25,10 +26,10 @@ def parse_args():
     p.add_argument('--prompt-a', default='A horse galloping in the savanna')
     p.add_argument('--prompt-b', default='A giraffe running across the savanna')
     p.add_argument('--steps-a', type=int, default=50)
-    p.add_argument('--steps-b', type=int, default=10)
+    p.add_argument('--steps-b', type=int, default=50)
     p.add_argument('--source-q-step', type=int, default=48)
-    p.add_argument('--target-q-start', type=int, default=2)
-    p.add_argument('--target-q-end', type=int, default=6)
+    p.add_argument('--target-q-start', type=int, default=1)
+    p.add_argument('--target-q-end', type=int, default=None)
     p.add_argument('--q-layer-start', type=int, default=20)
     p.add_argument('--q-layer-end', type=int, default=30)
     p.add_argument('--height', type=int, default=480)
@@ -41,10 +42,12 @@ def parse_args():
     p.add_argument('--negative-prompt', default=None)
     p.add_argument('--output-dir', type=Path, required=True)
     a = p.parse_args()
+    if a.target_q_end is None:
+        a.target_q_end = max(1, a.steps_b * 3 // 5)
     if not 1 <= a.source_q_step <= a.steps_a:
         p.error('source Q step must be within the source schedule')
-    if not 1 <= a.target_q_start <= a.target_q_end <= a.steps_b < a.steps_a:
-        p.error('require 1 <= target start <= target end <= steps B < steps A')
+    if not 1 <= a.target_q_start <= a.target_q_end <= a.steps_b <= a.steps_a:
+        p.error('require 1 <= target start <= target end <= steps B <= steps A')
     if not 1 <= a.q_layer_start <= a.q_layer_end:
         p.error('Q layers must be a positive inclusive range')
     if a.guidance_scale <= 1:
@@ -159,12 +162,14 @@ def main(args):
         )
         settings['negative_prompt'] = defaults.negative_prompt if args.negative_prompt is None else args.negative_prompt
 
-        for label, prompt, steps, mode in (
+        runs = [
             ('a_full', args.prompt_a, args.steps_a, 'record'),
             ('b_full', args.prompt_b, args.steps_a, 'off'),
-            ('b_short', args.prompt_b, args.steps_b, 'off'),
-            ('b_short_q', args.prompt_b, args.steps_b, 'reuse'),
-        ):
+        ]
+        if args.steps_b != args.steps_a:
+            runs.append(('b_short', args.prompt_b, args.steps_b, 'off'))
+        runs.append(('b_q', args.prompt_b, args.steps_b, 'reuse'))
+        for label, prompt, steps, mode in runs:
             reuse.mode, reuse.events, reuse.calls = mode, [], set()
             params = SamplingParams.from_user_sampling_params_args(
                 server.model_path, server_args=server, prompt=prompt,
@@ -215,7 +220,7 @@ def main(args):
                 writer.writerows(rows)
             print(json.dumps(rows[-1]), flush=True)
             del result, request
-        print(f'Completed. Compare b_full, b_short, and b_short_q in {args.output_dir}', flush=True)
+        print(f'Completed. Outputs: {[run[0] for run in runs]} in {args.output_dir}', flush=True)
     finally:
         for handle in handles:
             handle.remove()
