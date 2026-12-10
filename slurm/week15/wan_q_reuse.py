@@ -42,7 +42,7 @@ def parse_args():
     p.add_argument('--output-dir', type=Path, required=True)
     a = p.parse_args()
     if a.target_q_end is None:
-        a.target_q_end = max(1, a.steps_b * 3 // 5)
+        a.target_q_end = max(1, a.steps_b * 2 // 5)
     if not 1 <= a.source_q_step <= a.steps_a:
         p.error('source Q step must be within the source schedule')
     if not 1 <= a.target_q_start <= a.target_q_end <= a.steps_b <= a.steps_a:
