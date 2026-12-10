@@ -23,8 +23,8 @@ WIDTH=832
 STEPS_A=50
 STEPS_B="${STEPS_B:-50}"
 # One-based source evaluation, not the scheduler timestep. With flow shift 8,
-# step 48/50 is a lower-noise anchor (not a clean-video forward pass).
-SOURCE_Q_STEP="${SOURCE_Q_STEP:-48}"
+# step 40/50 is the selected anchor (not a clean-video forward pass).
+SOURCE_Q_STEP="${SOURCE_Q_STEP:-40}"
 # Reduced reuse window: first 40% of target evaluations (1..20 of 50).
 TARGET_Q_START="${TARGET_Q_START:-1}"
 TARGET_Q_END="${TARGET_Q_END:-$((STEPS_B * 2 / 5))}"
