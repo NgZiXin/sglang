@@ -25,7 +25,7 @@ def parse_args():
     p.add_argument('--prompt-a', default='A horse galloping in the savanna')
     p.add_argument('--prompt-b', default='A dog running across the savanna')
     p.add_argument('--steps-a', type=int, default=50)
-    p.add_argument('--steps-b', type=int, default=50)
+    p.add_argument('--steps-b', type=int, default=10)
     p.add_argument('--source-q-step', type=int, default=40)
     p.add_argument('--target-q-start', type=int, default=1)
     p.add_argument('--target-q-end', type=int, default=None)
