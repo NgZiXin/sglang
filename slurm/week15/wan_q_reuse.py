@@ -1,9 +1,9 @@
 """Single-GPU Wan cross-request Q injection, isolated from production code.
 
-Runs A and retains one source step's self-attention Q for both CFG branches.
-Runs B with each branch reusing the corresponding source branch's Q.
+Runs A and retains one source step's conditional self-attention Q.
+Runs B without injection (b_full), then with conditional Q reuse (b_q).
 Q is captured/replaced after QK norm and RoPE, immediately before attention.
-K, V, and cross-attention always run normally. No B baseline is generated.
+K, V, cross-attention, and the negative CFG branch always run normally.
 
 Inspired by https://arxiv.org/abs/2412.07750 (Sections 3-4 and Appendix A.1).
 This is NOT a paper reproduction: source Q comes from an ordinary generated
@@ -23,7 +23,7 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model-path', default='Wan-AI/Wan2.1-T2V-1.3B-Diffusers')
     p.add_argument('--prompt-a', default='A horse galloping in the savanna')
-    p.add_argument('--prompt-b', default='A giraffe running across the savanna')
+    p.add_argument('--prompt-b', default='A dog running across the savanna')
     p.add_argument('--steps-a', type=int, default=50)
     p.add_argument('--steps-b', type=int, default=50)
     p.add_argument('--source-q-step', type=int, default=48)
@@ -76,7 +76,7 @@ class QueryReuse:
             if call in self.calls:
                 raise RuntimeError(f'Duplicate self-attention call: {call}')
             self.calls.add(call)
-            if self.mode == 'off':
+            if negative or self.mode == 'off':
                 return None
             q, k, v = inputs
             cache_key = (layer, negative)
@@ -116,9 +116,9 @@ def main(args):
     metadata['output_dir'] = str(args.output_dir.resolve())
     metadata.update(
         prompt_a_provenance='Motion by Queries Section 3 horse example',
-        prompt_b_provenance='Proposed target inspired by its giraffe example; not an exact paper quote',
-        cache_format='self-attention Q after norm and RoPE, held on GPU separately per CFG branch',
-        cfg_branch_mapping={'positive': 'positive', 'negative': 'negative'},
+        prompt_b_provenance='Proposed dog target for cross-species motion transfer; not a paper quote',
+        cache_format='conditional self-attention Q after norm and RoPE, held on GPU',
+        cfg_branch_mapping={'positive': 'positive', 'negative': 'fresh; no injection'},
         mapping='one source anchor -> configured early B steps; all step/layer numbers are one-based',
         source_extraction='ordinary A generation, not forward-noised clean video',
         scheduler='native SGLang Wan UniPC, default timestep schedule',
@@ -166,6 +166,7 @@ def main(args):
 
         runs = [
             ('a_full', args.prompt_a, args.steps_a, 'record'),
+            ('b_full', args.prompt_b, args.steps_b, 'off'),
             ('b_q', args.prompt_b, args.steps_b, 'reuse'),
         ]
         for label, prompt, steps, mode in runs:
@@ -197,9 +198,9 @@ def main(args):
             pipeline_seconds = time.perf_counter() - started
             expected_calls = {(step, layer, negative) for step in range(1, steps + 1)
                               for layer in layers for negative in (False, True)}
-            expected_events = 2 * len(layers) * (1 if mode == 'record' else
+            expected_events = len(layers) * (1 if mode == 'record' else
                               args.target_q_end - args.target_q_start + 1 if mode == 'reuse' else 0)
-            expected_cache = {(layer, negative) for layer in layers for negative in (False, True)}
+            expected_cache = {(layer, False) for layer in layers}
             if set(reuse.cache) != expected_cache:
                 raise RuntimeError(f'Missing branch-specific Q cache for {label}')
             if reuse.calls != expected_calls or len(step_times) != steps or len(reuse.events) != expected_events:
