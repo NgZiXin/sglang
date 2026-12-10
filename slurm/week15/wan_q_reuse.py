@@ -1,10 +1,9 @@
 """Single-GPU Wan cross-request Q injection, isolated from production code.
 
-Runs A at 50 steps and retains one source step's conditional self-attention Q.
-Compares B without and with Q reuse at the configured target step count.
-Adds a separate full-step B baseline only when the target uses fewer steps.
+Runs A and retains one source step's self-attention Q for both CFG branches.
+Runs B with each branch reusing the corresponding source branch's Q.
 Q is captured/replaced after QK norm and RoPE, immediately before attention.
-K, V, cross-attention, and the negative CFG branch always run normally.
+K, V, and cross-attention always run normally. No B baseline is generated.
 
 Inspired by https://arxiv.org/abs/2412.07750 (Sections 3-4 and Appendix A.1).
 This is NOT a paper reproduction: source Q comes from an ordinary generated
@@ -77,22 +76,24 @@ class QueryReuse:
             if call in self.calls:
                 raise RuntimeError(f'Duplicate self-attention call: {call}')
             self.calls.add(call)
-            if negative or self.mode == 'off':
+            if self.mode == 'off':
                 return None
             q, k, v = inputs
+            cache_key = (layer, negative)
+            branch = 'negative' if negative else 'positive'
             timestep = float(batch.timesteps[step - 1].item())
             if self.mode == 'record' and step == self.args.source_q_step:
-                if layer in self.cache:
-                    raise RuntimeError(f'Duplicate Q capture at layer {layer}')
-                self.cache[layer] = q.detach().clone()
+                if cache_key in self.cache:
+                    raise RuntimeError(f'Duplicate Q capture at layer {layer}, branch {branch}')
+                self.cache[cache_key] = q.detach().clone()
                 self.events.append(dict(action='capture', step=step, layer=layer,
-                                        timestep=timestep, branch='positive'))
+                                        timestep=timestep, branch=branch))
             elif self.mode == 'reuse' and self.args.target_q_start <= step <= self.args.target_q_end:
-                source = self.cache[layer]
+                source = self.cache[cache_key]
                 if source.shape != q.shape or source.dtype != q.dtype or source.device != q.device:
                     raise RuntimeError(f'Incompatible source Q at layer {layer}')
                 self.events.append(dict(action='inject', step=step, layer=layer,
-                                        timestep=timestep, branch='positive',
+                                        timestep=timestep, branch=branch,
                                         source_step=self.args.source_q_step))
                 # Clone protects the cache if a backend modifies its input.
                 return (source.clone(), k, v)
@@ -116,7 +117,8 @@ def main(args):
     metadata.update(
         prompt_a_provenance='Motion by Queries Section 3 horse example',
         prompt_b_provenance='Proposed target inspired by its giraffe example; not an exact paper quote',
-        cache_format='conditional self-attention Q after norm and RoPE, held on GPU',
+        cache_format='self-attention Q after norm and RoPE, held on GPU separately per CFG branch',
+        cfg_branch_mapping={'positive': 'positive', 'negative': 'negative'},
         mapping='one source anchor -> configured early B steps; all step/layer numbers are one-based',
         source_extraction='ordinary A generation, not forward-noised clean video',
         scheduler='native SGLang Wan UniPC, default timestep schedule',
@@ -164,11 +166,8 @@ def main(args):
 
         runs = [
             ('a_full', args.prompt_a, args.steps_a, 'record'),
-            ('b_full', args.prompt_b, args.steps_a, 'off'),
+            ('b_q', args.prompt_b, args.steps_b, 'reuse'),
         ]
-        if args.steps_b != args.steps_a:
-            runs.append(('b_short', args.prompt_b, args.steps_b, 'off'))
-        runs.append(('b_q', args.prompt_b, args.steps_b, 'reuse'))
         for label, prompt, steps, mode in runs:
             reuse.mode, reuse.events, reuse.calls = mode, [], set()
             params = SamplingParams.from_user_sampling_params_args(
@@ -198,8 +197,11 @@ def main(args):
             pipeline_seconds = time.perf_counter() - started
             expected_calls = {(step, layer, negative) for step in range(1, steps + 1)
                               for layer in layers for negative in (False, True)}
-            expected_events = len(layers) * (1 if mode == 'record' else
+            expected_events = 2 * len(layers) * (1 if mode == 'record' else
                               args.target_q_end - args.target_q_start + 1 if mode == 'reuse' else 0)
+            expected_cache = {(layer, negative) for layer in layers for negative in (False, True)}
+            if set(reuse.cache) != expected_cache:
+                raise RuntimeError(f'Missing branch-specific Q cache for {label}')
             if reuse.calls != expected_calls or len(step_times) != steps or len(reuse.events) != expected_events:
                 raise RuntimeError(f'Q audit failed for {label}: calls={len(reuse.calls)}, events={len(reuse.events)}')
             if result.output is None or getattr(result, 'error', None):
