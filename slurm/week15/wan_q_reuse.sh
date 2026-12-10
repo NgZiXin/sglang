@@ -28,8 +28,8 @@ SOURCE_Q_STEP="${SOURCE_Q_STEP:-40}"
 # Reduced reuse window: first 40% of target evaluations (1..20 of 50).
 TARGET_Q_START="${TARGET_Q_START:-1}"
 TARGET_Q_END="${TARGET_Q_END:-$((STEPS_B * 2 / 5))}"
-# All 30 Wan 2.1 1.3B transformer layers (one-based inclusive).
-Q_LAYER_START=1
+# One-based inclusive layers 20..30 (Python blocks[19:30]).
+Q_LAYER_START=20
 Q_LAYER_END=30
 
 # A is quoted from the paper's Section 3 example. B is our proposed target,
