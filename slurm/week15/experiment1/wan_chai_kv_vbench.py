@@ -1,4 +1,4 @@
-"""Generate Wan B using layer-20-to-30 K/V cached from prompt A at step 40."""
+"""Generate Wan B using layer-20-to-30 K/V cached from prompt A at step 15."""
 
 import argparse
 import csv
@@ -16,7 +16,7 @@ def parse_args():
     parser.add_argument("--negative-prompt", default=None,
                         help="Shared by all runs; omit to use the model default")
     parser.add_argument("--steps-a", type=int, required=True,
-                        help="Denoising steps for source request A (at least 40)")
+                        help="Denoising steps for source request A (at least 15)")
     parser.add_argument("--steps-b", type=int, required=True,
                         help="Denoising steps for cached B (at least 4)")
     parser.add_argument("--flow-shift", type=float, required=True,
@@ -31,20 +31,20 @@ def parse_args():
     parser.add_argument("--guidance-scale", type=float, default=5.0)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    if args.steps_a < 40 or args.steps_b < 4:
-        parser.error("--steps-a must be at least 40 and --steps-b at least 4")
+    if args.steps_a < 15 or args.steps_b < 4:
+        parser.error("--steps-a must be at least 15 and --steps-b at least 4")
     if args.guidance_scale <= 1:
         parser.error("--guidance-scale must exceed 1 to exercise both CFG branches")
     return args
 
 
 def build_cache_mapping(steps_a, steps_b):
-    """Map B steps 1-4 to A step 40 (one-based denoising step numbers)."""
-    if steps_a < 40 or steps_b < 4:
-        raise ValueError("A requires at least 40 steps and B at least 4")
-    # The runtime takes zero-based indices: A step 40 is index 39.
-    source_steps = [39, 39, 39, 39]
-    mapping = [dict(a_step=40, b_step=step) for step in (1, 2, 3, 4)]
+    """Map B steps 1-4 to A step 15 (one-based denoising step numbers)."""
+    if steps_a < 15 or steps_b < 4:
+        raise ValueError("A requires at least 15 steps and B at least 4")
+    # The runtime takes zero-based indices: A step 15 is index 14.
+    source_steps = [14, 14, 14, 14]
+    mapping = [dict(a_step=15, b_step=step) for step in (1, 2, 3, 4)]
     return source_steps, mapping
 
 
@@ -92,7 +92,7 @@ def main(args):
         (output_dir / "experiment.json").write_text(json.dumps(dict(
             model_path=args.model_path, prompt_a=args.prompt_a, prompt_b=args.prompt_b,
             settings=settings, cache_id=cache_id, cache_steps=[1, 2, 3, 4],
-            cache_mapping=cache_mapping, cache_mapping_policy="fixed_a_step_40", source_step=40,
+            cache_mapping=cache_mapping, cache_mapping_policy="fixed_a_step_15", source_step=15,
             steps_by_run={"a_full": args.steps_a,
                           "b_chai_kv": args.steps_b},
             block_indices=BLOCK_INDICES, layers=[i + 1 for i in BLOCK_INDICES], cfg_branches=["positive", "negative"],
