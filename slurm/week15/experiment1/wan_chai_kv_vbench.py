@@ -1,4 +1,4 @@
-"""Generate Wan B using layer-1 K/V cached from prompt A at step 15."""
+"""Generate Wan B using noise-matched K/V from A at layers 20-30 and B steps 1-4."""
 
 import argparse
 import csv
@@ -16,7 +16,7 @@ def parse_args():
     parser.add_argument("--negative-prompt", default=None,
                         help="Shared by all runs; omit to use the model default")
     parser.add_argument("--steps-a", type=int, required=True,
-                        help="Denoising steps for source request A (at least 15)")
+                        help="Denoising steps for source request A (at least 4)")
     parser.add_argument("--steps-b", type=int, required=True,
                         help="Denoising steps for cached B (at least 4)")
     parser.add_argument("--flow-shift", type=float, required=True,
@@ -31,24 +31,45 @@ def parse_args():
     parser.add_argument("--guidance-scale", type=float, default=5.0)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    if args.steps_a < 15 or args.steps_b < 4:
-        parser.error("--steps-a must be at least 15 and --steps-b at least 4")
+    if args.steps_a < 4 or args.steps_b < 4:
+        parser.error("--steps-a must be at least 4 and --steps-b at least 4")
     if args.guidance_scale <= 1:
         parser.error("--guidance-scale must exceed 1 to exercise both CFG branches")
     return args
 
 
-def build_cache_mapping(steps_a, steps_b):
-    """Map B steps 2-4 to A step 15 (one-based denoising step numbers)."""
-    if steps_a < 15 or steps_b < 4:
-        raise ValueError("A requires at least 15 steps and B at least 4")
-    # The runtime takes zero-based indices: A step 15 is index 14.
-    source_steps = [14, 14, 14]
-    mapping = [dict(a_step=15, b_step=step) for step in (2, 3, 4)]
+def build_cache_mapping(config, steps_a, steps_b):
+    from sglang.multimodal_gen.runtime.models.schedulers.scheduling_flow_unipc_multistep import (
+        FlowUniPCMultistepScheduler,
+    )
+
+    # Construct exactly the same schedules as WanPipeline. Use sigmas rather
+    # than integer timesteps, which lose precision through truncation.
+    schedules = []
+    for num_steps in (steps_a, steps_b):
+        scheduler = FlowUniPCMultistepScheduler(
+            shift=config.flow_shift, timestep_schedule=config.wan_timestep_schedule,
+        )
+        scheduler.set_timesteps(num_steps, device="cpu")
+        schedules.append(scheduler.sigmas[:-1].tolist())
+    sigmas_a, sigmas_b = schedules
+    # B evaluations 1-4, excluding the terminal sigma from both schedules.
+    source_steps = [
+        min(range(steps_a), key=lambda i: abs(sigmas_a[i] - sigmas_b[j]))
+        for j in (0, 1, 2, 3)
+    ]
+    mapping = [
+        dict(
+            a_step=i + 1, b_step=j + 1,
+            a_sigma=sigmas_a[i], b_sigma=sigmas_b[j],
+            sigma_difference=abs(sigmas_a[i] - sigmas_b[j]),
+        )
+        for i, j in zip(source_steps, (0, 1, 2, 3))
+    ]
     return source_steps, mapping
 
 
-BLOCK_INDICES = [0]  # One-based layer 1 only.
+BLOCK_INDICES = list(range(19, 30))  # One-based layers 20 through 30, inclusive.
 
 
 def main(args):
@@ -86,13 +107,13 @@ def main(args):
         settings["negative_prompt"] = defaults.negative_prompt
         config = generator.server_args.pipeline_config
         source_steps, cache_mapping = build_cache_mapping(
-            args.steps_a, args.steps_b,
+            config, args.steps_a, args.steps_b,
         )
         print(f"K/V mapping (A -> B): {cache_mapping}", flush=True)
         (output_dir / "experiment.json").write_text(json.dumps(dict(
             model_path=args.model_path, prompt_a=args.prompt_a, prompt_b=args.prompt_b,
-            settings=settings, cache_id=cache_id, cache_steps=[2, 3, 4],
-            cache_mapping=cache_mapping, cache_mapping_policy="fixed_a_step_15", source_step=15,
+            settings=settings, cache_id=cache_id, cache_steps=[1, 2, 3, 4],
+            cache_mapping=cache_mapping, cache_mapping_policy="nearest_sigma",
             steps_by_run={"a_full": args.steps_a,
                           "b_chai_kv": args.steps_b},
             block_indices=BLOCK_INDICES, layers=[i + 1 for i in BLOCK_INDICES], cfg_branches=["positive", "negative"],
@@ -115,7 +136,7 @@ def main(args):
                 output_file_name=f"{label}.mp4",
                 perf_dump_path=str(perf_path),
                 wan_chai_kv=dict(mode=mode, cache_id=cache_id,
-                                 source_steps=source_steps, target_steps=[1, 2, 3], block_indices=BLOCK_INDICES,
+                                 source_steps=source_steps, target_steps=[0, 1, 2, 3], block_indices=BLOCK_INDICES,
                                  report_path=str(report_path)),
             ))
             elapsed = time.perf_counter() - started
@@ -129,14 +150,14 @@ def main(args):
                 raise RuntimeError(f"{label} did not execute {num_steps} denoising steps")
             expected = {
                 "record": (2 * len(set(source_steps)), 0),
-                "reuse": (0, 6),
+                "reuse": (0, 8),
                 "off": (0, 0),
             }[mode]
             for index, report in zip(BLOCK_INDICES, reports):
                 if (report["cache_id"] != cache_id or report["mode"] != mode
                         or report["block_index"] != index
                         or report["source_steps"] != [i + 1 for i in source_steps]
-                        or report["target_steps"] != [2, 3, 4]
+                        or report["target_steps"] != [1, 2, 3, 4]
                         or report["num_steps"] != num_steps
                         or report["block_calls"] != 2 * num_steps
                         or (report["captures"], report["replacements"]) != expected):
