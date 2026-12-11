@@ -1,4 +1,4 @@
-"""Generate Wan B using layer-10 K/V cached from request A."""
+"""Generate Wan B using layer-2 K/V cached from request A."""
 
 import argparse
 import csv
@@ -32,7 +32,7 @@ def parse_args():
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.steps_a < 4 or args.steps_b < 4:
-        parser.error("--steps-a and --steps-b must be at least 4 for steps 2-4 reuse")
+        parser.error("--steps-a and --steps-b must be at least 4 for steps 1-4 reuse")
     if args.guidance_scale <= 1:
         parser.error("--guidance-scale must exceed 1 to exercise both CFG branches")
     return args
@@ -53,10 +53,10 @@ def build_cache_mapping(config, steps_a, steps_b):
         scheduler.set_timesteps(num_steps, device="cpu")
         schedules.append(scheduler.sigmas[:-1].tolist())
     sigmas_a, sigmas_b = schedules
-    # B evaluations 2-4, excluding the terminal sigma from both schedules.
+    # B evaluations 1-4, excluding the terminal sigma from both schedules.
     source_steps = [
         min(range(steps_a), key=lambda i: abs(sigmas_a[i] - sigmas_b[j]))
-        for j in (1, 2, 3)
+        for j in (0, 1, 2, 3)
     ]
     mapping = [
         dict(
@@ -64,7 +64,7 @@ def build_cache_mapping(config, steps_a, steps_b):
             a_sigma=sigmas_a[i], b_sigma=sigmas_b[j],
             sigma_difference=abs(sigmas_a[i] - sigmas_b[j]),
         )
-        for i, j in zip(source_steps, (1, 2, 3))
+        for i, j in zip(source_steps, (0, 1, 2, 3))
     ]
     return source_steps, mapping
 
@@ -109,11 +109,11 @@ def main(args):
         print(f"K/V mapping (A -> B): {cache_mapping}", flush=True)
         (output_dir / "experiment.json").write_text(json.dumps(dict(
             model_path=args.model_path, prompt_a=args.prompt_a, prompt_b=args.prompt_b,
-            settings=settings, cache_id=cache_id, cache_steps=[2, 3, 4],
+            settings=settings, cache_id=cache_id, cache_steps=[1, 2, 3, 4],
             cache_mapping=cache_mapping, cache_mapping_policy="nearest_sigma",
             steps_by_run={"a_full": args.steps_a,
                           "b_chai_kv": args.steps_b},
-            block_index=9, layer=10, cfg_branches=["positive", "negative"],
+            block_index=1, layer=2, cfg_branches=["positive", "negative"],
             cache_format="projected K after QK norm/RoPE; projected V",
             flow_shift=config.flow_shift,
             timestep_schedule=config.wan_timestep_schedule,
@@ -133,27 +133,27 @@ def main(args):
                 output_file_name=f"{label}.mp4",
                 perf_dump_path=str(perf_path),
                 wan_chai_kv=dict(mode=mode, cache_id=cache_id,
-                                 source_steps=source_steps, block_indices=[9],
+                                 source_steps=source_steps, target_steps=[0, 1, 2, 3], block_indices=[1],
                                  report_path=str(report_path)),
             ))
             elapsed = time.perf_counter() - started
             if result is None:
                 raise RuntimeError(f"Generation failed: {label}")
             perf = json.loads(perf_path.read_text())
-            report_path = report_path.with_name(f"{report_path.stem}.block_9{report_path.suffix}")
+            report_path = report_path.with_name(f"{report_path.stem}.block_1{report_path.suffix}")
             report = json.loads(report_path.read_text())
             if len(perf["denoise_steps_ms"]) != num_steps:
                 raise RuntimeError(f"{label} did not execute {num_steps} denoising steps")
             expected = {
                 "record": (2 * len(set(source_steps)), 0),
-                "reuse": (0, 6),
+                "reuse": (0, 8),
                 "off": (0, 0),
             }[mode]
             if (report["cache_id"] != cache_id or report["mode"] != mode
                     or report["source_steps"] != [i + 1 for i in source_steps]
-                    or report["target_steps"] != [2, 3, 4]
+                    or report["target_steps"] != [1, 2, 3, 4]
                     or report["num_steps"] != num_steps
-                    or report["block_index"] != 9
+                    or report["block_index"] != 1
                     or report["block_calls"] != 2 * num_steps
                     or (report["captures"], report["replacements"]) != expected):
                 raise RuntimeError(f"Unexpected K/V audit report: {report}")

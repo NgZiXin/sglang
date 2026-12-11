@@ -1,17 +1,17 @@
 #!/bin/bash
-#SBATCH --job-name=wan-chai-kv-layer10-vbench
+#SBATCH --job-name=wan-chai-kv-layer2-vbench
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:h100-96:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
 #SBATCH --time=1:20:00
-#SBATCH --output=wan-chai-kv-layer10-vbench-%j.out
+#SBATCH --output=wan-chai-kv-layer2-vbench-%j.out
 
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
-export OUTPUT_DIR="$SCRATCH/sglang/outputs/week15/experiment2/wan_chai_kv_layer10_vbench/${SLURM_JOB_ID:-manual}"
+export OUTPUT_DIR="$SCRATCH/sglang/outputs/week15/experiment2/wan_chai_kv_layer2_vbench/${SLURM_JOB_ID:-manual}"
 
-# Fixed experiment settings. A records the cache; B reuses it.
+# A records layer-2 K/V; B reuses it at steps 1-4 in both CFG branches.
 MODEL_PATH="Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 STEPS_A=50
 STEPS_B=10
