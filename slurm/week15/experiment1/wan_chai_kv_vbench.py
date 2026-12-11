@@ -1,4 +1,4 @@
-"""Generate Wan B using layer-20-to-30 K/V cached from prompt A at step 15."""
+"""Generate Wan B using layer-1 K/V cached from prompt A at step 15."""
 
 import argparse
 import csv
@@ -39,16 +39,16 @@ def parse_args():
 
 
 def build_cache_mapping(steps_a, steps_b):
-    """Map B steps 1-4 to A step 15 (one-based denoising step numbers)."""
+    """Map B steps 2-4 to A step 15 (one-based denoising step numbers)."""
     if steps_a < 15 or steps_b < 4:
         raise ValueError("A requires at least 15 steps and B at least 4")
     # The runtime takes zero-based indices: A step 15 is index 14.
-    source_steps = [14, 14, 14, 14]
-    mapping = [dict(a_step=15, b_step=step) for step in (1, 2, 3, 4)]
+    source_steps = [14, 14, 14]
+    mapping = [dict(a_step=15, b_step=step) for step in (2, 3, 4)]
     return source_steps, mapping
 
 
-BLOCK_INDICES = list(range(19, 30))  # One-based layers 20 through 30, inclusive.
+BLOCK_INDICES = [0]  # One-based layer 1 only.
 
 
 def main(args):
@@ -91,7 +91,7 @@ def main(args):
         print(f"K/V mapping (A -> B): {cache_mapping}", flush=True)
         (output_dir / "experiment.json").write_text(json.dumps(dict(
             model_path=args.model_path, prompt_a=args.prompt_a, prompt_b=args.prompt_b,
-            settings=settings, cache_id=cache_id, cache_steps=[1, 2, 3, 4],
+            settings=settings, cache_id=cache_id, cache_steps=[2, 3, 4],
             cache_mapping=cache_mapping, cache_mapping_policy="fixed_a_step_15", source_step=15,
             steps_by_run={"a_full": args.steps_a,
                           "b_chai_kv": args.steps_b},
@@ -115,7 +115,7 @@ def main(args):
                 output_file_name=f"{label}.mp4",
                 perf_dump_path=str(perf_path),
                 wan_chai_kv=dict(mode=mode, cache_id=cache_id,
-                                 source_steps=source_steps, target_steps=[0, 1, 2, 3], block_indices=BLOCK_INDICES,
+                                 source_steps=source_steps, target_steps=[1, 2, 3], block_indices=BLOCK_INDICES,
                                  report_path=str(report_path)),
             ))
             elapsed = time.perf_counter() - started
@@ -129,14 +129,14 @@ def main(args):
                 raise RuntimeError(f"{label} did not execute {num_steps} denoising steps")
             expected = {
                 "record": (2 * len(set(source_steps)), 0),
-                "reuse": (0, 8),
+                "reuse": (0, 6),
                 "off": (0, 0),
             }[mode]
             for index, report in zip(BLOCK_INDICES, reports):
                 if (report["cache_id"] != cache_id or report["mode"] != mode
                         or report["block_index"] != index
                         or report["source_steps"] != [i + 1 for i in source_steps]
-                        or report["target_steps"] != [1, 2, 3, 4]
+                        or report["target_steps"] != [2, 3, 4]
                         or report["num_steps"] != num_steps
                         or report["block_calls"] != 2 * num_steps
                         or (report["captures"], report["replacements"]) != expected):

@@ -1,17 +1,17 @@
 #!/bin/bash
-#SBATCH --job-name=wan-chai-kv-step15-l20-30
+#SBATCH --job-name=wan-chai-kv-step15-l1
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:h100-96:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
 #SBATCH --time=1:20:00
-#SBATCH --output=wan-chai-kv-step15-l20-30-%j.out
+#SBATCH --output=wan-chai-kv-step15-l1-%j.out
 
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
-export OUTPUT_DIR="$SCRATCH/sglang/outputs/week15/experiment1/wan_chai_kv_step15_layers20_30/${SLURM_JOB_ID:-manual}"
+export OUTPUT_DIR="$SCRATCH/sglang/outputs/week15/experiment1/wan_chai_kv_step15_layer1/${SLURM_JOB_ID:-manual}"
 
-# A records layers 20-30 K/V at step 15; B reuses each matching layer at steps 1-4.
+# A records layer 1 K/V at step 15; B reuses it at layer 1 during steps 2-4.
 MODEL_PATH="Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 STEPS_A=50
 STEPS_B=10
