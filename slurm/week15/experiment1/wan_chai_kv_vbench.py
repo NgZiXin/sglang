@@ -1,4 +1,4 @@
-"""Generate Wan B using first-block K/V cached from prompt A at step 40."""
+"""Generate Wan B using layer-20-to-30 K/V cached from prompt A at step 40."""
 
 import argparse
 import csv
@@ -48,6 +48,9 @@ def build_cache_mapping(steps_a, steps_b):
     return source_steps, mapping
 
 
+BLOCK_INDICES = list(range(19, 30))  # One-based layers 20 through 30, inclusive.
+
+
 def main(args):
     from sglang.multimodal_gen.runtime.entrypoints.diffusion_generator import DiffGenerator
 
@@ -92,7 +95,7 @@ def main(args):
             cache_mapping=cache_mapping, cache_mapping_policy="fixed_a_step_40", source_step=40,
             steps_by_run={"a_full": args.steps_a,
                           "b_chai_kv": args.steps_b},
-            block_index=0, cfg_branches=["positive", "negative"],
+            block_indices=BLOCK_INDICES, layers=[i + 1 for i in BLOCK_INDICES], cfg_branches=["positive", "negative"],
             cache_format="projected K after QK norm/RoPE; projected V",
             flow_shift=config.flow_shift,
             timestep_schedule=config.wan_timestep_schedule,
@@ -112,14 +115,16 @@ def main(args):
                 output_file_name=f"{label}.mp4",
                 perf_dump_path=str(perf_path),
                 wan_chai_kv=dict(mode=mode, cache_id=cache_id,
-                                 source_steps=source_steps,
+                                 source_steps=source_steps, block_indices=BLOCK_INDICES,
                                  report_path=str(report_path)),
             ))
             elapsed = time.perf_counter() - started
             if result is None:
                 raise RuntimeError(f"Generation failed: {label}")
             perf = json.loads(perf_path.read_text())
-            report = json.loads(report_path.read_text())
+            reports = [json.loads(report_path.with_name(
+                f"{report_path.stem}.block_{index}{report_path.suffix}"
+            ).read_text()) for index in BLOCK_INDICES]
             if len(perf["denoise_steps_ms"]) != num_steps:
                 raise RuntimeError(f"{label} did not execute {num_steps} denoising steps")
             expected = {
@@ -127,13 +132,19 @@ def main(args):
                 "reuse": (0, 6),
                 "off": (0, 0),
             }[mode]
-            if (report["cache_id"] != cache_id or report["mode"] != mode
-                    or report["source_steps"] != [i + 1 for i in source_steps]
-                    or report["target_steps"] != [2, 3, 4]
-                    or report["num_steps"] != num_steps
-                    or report["block0_calls"] != 2 * num_steps
-                    or (report["captures"], report["replacements"]) != expected):
-                raise RuntimeError(f"Unexpected K/V audit report: {report}")
+            for index, report in zip(BLOCK_INDICES, reports):
+                if (report["cache_id"] != cache_id or report["mode"] != mode
+                        or report["block_index"] != index
+                        or report["source_steps"] != [i + 1 for i in source_steps]
+                        or report["target_steps"] != [2, 3, 4]
+                        or report["num_steps"] != num_steps
+                        or report["block_calls"] != 2 * num_steps
+                        or (report["captures"], report["replacements"]) != expected):
+                    raise RuntimeError(f"Unexpected layer {index + 1} K/V audit report: {report}")
+            report = {
+                field: sum(item[field] for item in reports)
+                for field in ("captures", "replacements", "cache_bytes")
+            }
             stages = {entry["name"]: entry["duration_ms"] for entry in perf["steps"]}
             rows.append(dict(
                 label=label, actual_steps=num_steps, wall_seconds=elapsed,

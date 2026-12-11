@@ -67,7 +67,10 @@ from sglang.multimodal_gen.runtime.platforms import (
 from sglang.multimodal_gen.runtime.platforms.aiter import USE_AITER
 from sglang.multimodal_gen.runtime.server_args import get_global_server_args
 from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
-from sglang.multimodal_gen.runtime.utils.wan_chai_kv import WanChaiKVCache
+from sglang.multimodal_gen.runtime.utils.wan_chai_kv import (
+    WanChaiKVCache,
+    get_chai_block_indices,
+)
 from sglang.srt.utils import add_prefix
 
 logger = init_logger(__name__)
@@ -472,7 +475,7 @@ class WanTransformerBlock(nn.Module):
                 is_cross_attention=False,
             )
 
-        self.chai_kv_first_block = prefix == "blocks.0"
+        self.chai_kv_block_index = int(prefix.split(".")[-1]) if prefix.startswith("blocks.") else None
         self.chai_kv_cache = None
         self.hidden_dim = dim
         self.num_attention_heads = num_heads
@@ -638,10 +641,12 @@ class WanTransformerBlock(nn.Module):
             query, key = _apply_rotary_emb(
                 query, cos, sin, is_neox_style=False
             ), _apply_rotary_emb(key, cos, sin, is_neox_style=False)
-        if self.chai_kv_first_block:
+        if self.chai_kv_block_index is not None:
             context = get_forward_context()
             batch = context.forward_batch
-            if getattr(batch, "wan_chai_kv", None) is not None:
+            chai_config = getattr(batch, "wan_chai_kv", None)
+            if (chai_config is not None
+                    and self.chai_kv_block_index in get_chai_block_indices(chai_config)):
                 server_args = get_global_server_args()
                 if (
                     get_tp_world_size() != 1
@@ -652,7 +657,7 @@ class WanTransformerBlock(nn.Module):
                 ):
                     raise ValueError("Wan CHAI requires single-GPU eager execution")
                 if self.chai_kv_cache is None:
-                    self.chai_kv_cache = WanChaiKVCache()
+                    self.chai_kv_cache = WanChaiKVCache(block_index=self.chai_kv_block_index)
                 key, value = self.chai_kv_cache.apply(
                     batch, context.current_timestep, key, value
                 )

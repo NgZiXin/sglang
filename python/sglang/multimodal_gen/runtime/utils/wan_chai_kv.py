@@ -4,11 +4,22 @@ import json
 from pathlib import Path
 
 
+def get_chai_block_indices(config):
+    """Zero-based transformer blocks; legacy experiments use only block 0."""
+    indices = config.get("block_indices", [0])
+    if (not isinstance(indices, list) or not indices
+            or any(type(i) is not int or i < 0 for i in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError("Wan CHAI requires distinct nonnegative block indices")
+    return indices
+
+
 class WanChaiKVCache:
     # Default B steps 2, 3, 4. A capture steps come from scheduler sigma matching.
     STEPS = (1, 2, 3)
 
-    def __init__(self):
+    def __init__(self, block_index=0):
+        self.block_index = block_index
         self.entries = {}
         self.cache_id = None
         self.source_signature = None
@@ -152,7 +163,7 @@ class WanChaiKVCache:
         negative = bool(request.is_cfg_negative)
         call = (step_index, negative)
         if call in self.calls or not 0 <= step_index < self.num_steps:
-            raise ValueError(f"Unexpected Wan CHAI block-0 invocation: {call}")
+            raise ValueError(f"Unexpected Wan CHAI block invocation: {call}")
         input_tokens = key.shape[1]
         key, value = operation(request, step_index, key, value)
         self.request = request
@@ -162,7 +173,7 @@ class WanChaiKVCache:
             self.events.append({
                 "step": step_index + 1,
                 "source_step": source_step + 1,
-                "block_index": 0,
+                "block_index": self.block_index,
                 "branch": "negative" if negative else "positive",
                 "action": mode,
                 "reuse_strategy": (
@@ -184,7 +195,9 @@ class WanChaiKVCache:
             report = {
                 "mode": mode, "cache_id": config["cache_id"],
                 "reuse_strategy": self.reuse_strategy,
-                "num_steps": self.num_steps, "block0_calls": len(self.calls),
+                "num_steps": self.num_steps, "block_calls": len(self.calls),
+                "block_index": self.block_index,
+                **({"block0_calls": len(self.calls)} if self.block_index == 0 else {}),
                 "source_steps": [i + 1 for i in self.source_steps],
                 "target_steps": [i + 1 for i in self.target_steps],
                 "concat_steps": [i + 1 for i in self.concat_steps],
@@ -195,6 +208,8 @@ class WanChaiKVCache:
                 "events": self.events,
             }
             path = Path(config["report_path"])
+            if "block_indices" in config:
+                path = path.with_name(f"{path.stem}.block_{self.block_index}{path.suffix}")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(report, indent=2), encoding="utf-8")
         return key, value
