@@ -34,8 +34,8 @@ Q_LAYER_END=30
 
 # A is quoted from the paper's Section 3 example. B is our proposed target,
 # using a dog to test cross-species motion transfer.
-PROMPT_A="${PROMPT_A:-A horse galloping in the savanna}"
-PROMPT_B="${PROMPT_B:-A dog running across the savanna}"
+PROMPT_A="${PROMPT_A:-A horse running in the savanna}"
+PROMPT_B="${PROMPT_B:-A dog running across the moon}"
 
 python3 -u "$REPO_DIR/slurm/week15/wan_q_reuse.py" \
   --model-path "$MODEL_PATH" \
