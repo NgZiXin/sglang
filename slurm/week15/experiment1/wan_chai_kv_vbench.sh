@@ -11,7 +11,7 @@ set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 export OUTPUT_DIR="$SCRATCH/sglang/outputs/week15/experiment1/wan_chai_kv_step40_layers20_30/${SLURM_JOB_ID:-manual}"
 
-# A records layers 20-30 K/V at step 40; B reuses each matching layer at steps 2-4.
+# A records layers 20-30 K/V at step 40; B reuses each matching layer at steps 1-4.
 MODEL_PATH="Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 STEPS_A=50
 STEPS_B=10
