@@ -4,7 +4,7 @@
 #SBATCH --gpus=h100-96
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
-#SBATCH --time=2:30:00
+#SBATCH --time=5:30:00
 #SBATCH --output=wan-t2v-%j.out
 
 set -euo pipefail
@@ -21,7 +21,7 @@ RUN_ID=1 # Required by perf summary csv
 MODEL_PATH="Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 # 480p baseline, 320p, 240p, and 144p.
 # Dimensions are multiples of 16; widths stay close to the baseline aspect ratio.
-RESOLUTIONS=(480x832 320x560 240x416 144x256) # HEIGHTxWIDTH
+RESOLUTIONS=(320x560 240x416 144x256) # HEIGHTxWIDTH
 NUM_INFERENCE_STEPS=50
 NUM_FRAMES=81
 FPS=16
