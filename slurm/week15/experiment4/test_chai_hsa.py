@@ -1,0 +1,427 @@
+"""CPU tests against the repository's real UniPC and Wan block forward code."""
+
+import ast
+import copy
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from chai_hsa_runtime import (
+    ChaiHSAExperiment, FULL_STEPS, INJECT_STEPS, MASK_STEPS, MultirateUniPC,
+    car_attention_scores, car_token_positions, latent_mask, preview_unip,
+    schedule_subset, select_car_mask,
+)
+from wan_chai_hsa import experiment_plan, parse_args
+
+
+torch.set_num_threads(1)
+
+
+def repo_root():
+    configured = os.environ.get('CHAI_HSA_REPO_ROOT')
+    if configured:
+        return Path(configured)
+    for parent in Path(__file__).resolve().parents:
+        if (parent / 'python/sglang/multimodal_gen/runtime/models/dits/wanvideo.py').is_file():
+            return parent
+    raise RuntimeError('Set CHAI_HSA_REPO_ROOT to the SGLang checkout')
+
+
+def load_file(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope='module')
+def scheduler_class():
+    root = repo_root() / 'python/sglang/multimodal_gen/runtime/models/schedulers'
+    name = 'sglang.multimodal_gen.runtime.models.schedulers.base'
+    original = sys.modules.get(name)
+    load_file(name, root / 'base.py')
+    module = load_file('_chai_hsa_reference_unipc', root / 'scheduling_flow_unipc_multistep.py')
+    yield module.FlowUniPCMultistepScheduler
+    if original is None:
+        sys.modules.pop(name, None)
+    else:
+        sys.modules[name] = original
+
+
+def new_scheduler(cls):
+    scheduler = cls(shift=8.0, timestep_schedule=0)
+    scheduler.set_timesteps(50, device='cpu')
+    return scheduler
+
+
+def field(x, step):
+    return 0.05 * x.sin() + 0.01 * (step + 1)
+
+
+def test_schedule_and_cli():
+    plan = experiment_plan(parse_args(['--output-dir', 'unused']))
+    assert len(FULL_STEPS) == 39
+    assert plan['partial_steps'] == [3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15]
+    assert plan['injection_steps'] == list(range(2, 17))
+    assert plan['mask_refresh_steps'] == [2, 6, 11]
+    assert all(s in FULL_STEPS for s in MASK_STEPS)
+    with pytest.raises(SystemExit):
+        parse_args(['--output-dir', 'unused', '--steps-b', '10'])
+
+
+def test_subset_does_not_shift_sigmas_again(scheduler_class):
+    template = new_scheduler(scheduler_class)
+    coarse = schedule_subset(template, FULL_STEPS)
+    torch.testing.assert_close(coarse.sigmas[:-1], template.sigmas[list(FULL_STEPS)], rtol=0, atol=0)
+    assert coarse.sigmas[-1] == 0
+    assert len(coarse.timesteps) == 39
+
+
+def test_unip_previews_are_read_only_and_match_coarse_endpoint(scheduler_class):
+    template = new_scheduler(scheduler_class)
+    coarse = schedule_subset(template, FULL_STEPS)
+    sample = torch.tensor([[[[[0.4, -0.2]]]]])
+    for step in (0, 1):
+        output = coarse.step(field(sample, step), template.timesteps[step], sample, return_dict=False)[0]
+        sample = output
+    # The committed step-2 anchor differs from the step-6 endpoint prediction.
+    anchor = coarse.last_sample.clone()
+    sigmas = coarse.sigmas.clone()
+    histories = [None if p is None else p.clone() for p in coarse.model_outputs]
+    times = list(coarse.timestep_list)
+    index = coarse.step_index
+    p3 = preview_unip(coarse, anchor, template.sigmas[2])
+    preview_unip(coarse, anchor, template.sigmas[3])
+    p3_again = preview_unip(coarse, anchor, template.sigmas[2])
+    p6 = preview_unip(coarse, anchor, template.sigmas[5])
+    torch.testing.assert_close(p3, p3_again, rtol=0, atol=0)
+    torch.testing.assert_close(p6, output, rtol=0, atol=0)
+    torch.testing.assert_close(coarse.sigmas, sigmas, rtol=0, atol=0)
+    assert coarse.step_index == index and coarse.timestep_list == times
+    for actual, before in zip(coarse.model_outputs, histories):
+        if before is not None:
+            torch.testing.assert_close(actual, before, rtol=0, atol=0)
+
+
+def test_all_active_matches_unmodified_dense_unipc(scheduler_class):
+    template = new_scheduler(scheduler_class)
+    dense = schedule_subset(template, list(range(50)))
+    regional = MultirateUniPC(template)
+    actual = expected = torch.tensor([[[[[0.4, -0.2, 0.8]]]]])
+    mask = torch.ones_like(actual, dtype=torch.bool)
+    for step in range(50):
+        expected = dense.step(field(expected, step), template.timesteps[step], expected, return_dict=False)[0]
+        actual = regional.advance(step, actual, field(actual, step), mask)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert regional.coarse.step_index == len(FULL_STEPS)
+
+
+def test_all_inactive_matches_real_coarse_unipc(scheduler_class):
+    template = new_scheduler(scheduler_class)
+    reference = schedule_subset(template, FULL_STEPS)
+    regional = MultirateUniPC(template)
+    actual = torch.tensor([[[[[0.4, -0.2, 0.8]]]]])
+    mask = torch.zeros_like(actual, dtype=torch.bool)
+    for step in range(50):
+        if step in FULL_STEPS:
+            prediction = field(actual, step)
+            endpoint = reference.step(prediction, template.timesteps[step], actual, return_dict=False)[0]
+            anchor = reference.last_sample.clone()
+        else:
+            prediction = torch.full_like(actual, 10000)  # Must have no influence.
+        actual = regional.advance(step, actual, prediction, mask)
+        expected = preview_unip(reference, anchor, template.sigmas[step + 1])
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        if step + 1 in FULL_STEPS:
+            torch.testing.assert_close(actual, endpoint, rtol=0, atol=0)
+
+
+def test_mask_switches_restart_invalid_fine_histories(scheduler_class):
+    def run(poison):
+        solver = MultirateUniPC(new_scheduler(scheduler_class))
+        x = torch.tensor([[[[[0.4, -0.2, 0.8, 0.5]]]]])
+        for step in range(50):
+            if step == 0 or step >= 15:
+                mask = torch.ones_like(x, dtype=torch.bool)
+            elif step < 5:
+                mask = torch.tensor([[[[[True, False, False, False]]]]])
+            elif step < 10:
+                mask = torch.tensor([[[[[False, True, False, False]]]]])
+            else:
+                mask = torch.tensor([[[[[False, True, True, False]]]]])
+            prediction = field(x, step)
+            if poison and step not in FULL_STEPS:
+                prediction = torch.where(mask, prediction, torch.full_like(prediction, 10000))
+            x = solver.advance(step, x, prediction, mask)
+            assert torch.isfinite(x).all()
+        return x, solver
+    clean, solver = run(False)
+    poisoned, _ = run(True)
+    torch.testing.assert_close(clean, poisoned, rtol=0, atol=0)
+    assert [e['step'] for e in solver.events if e['fine_history_restarted']] == [6, 11, 16]
+    assert [e['step'] for e in solver.events if e['full']] == [s + 1 for s in FULL_STEPS]
+
+
+def test_mid_interval_mask_change_is_rejected(scheduler_class):
+    solver = MultirateUniPC(new_scheduler(scheduler_class))
+    x = torch.ones(1, 1, 1, 1, 2)
+    mask = torch.tensor([[[[[True, False]]]]])
+    for step in (0, 1):
+        x = solver.advance(step, x, field(x, step), mask)
+    with pytest.raises(RuntimeError, match='frozen'):
+        solver.advance(2, x, field(x, 2), ~mask)
+
+
+def test_attention_scores_use_all_text_keys_and_support_split_words():
+    torch.manual_seed(4)
+    q = torch.randn(1, 11, 4, 6)
+    k = torch.randn(1, 7, 4, 6)
+    expected = ((q.transpose(1, 2) @ k.transpose(1, 2).transpose(-1, -2)) / 6**0.5)
+    expected = expected.softmax(-1)[..., [2, 3]].sum(-1).mean(1).squeeze(0)
+    actual = car_attention_scores(q, k, [2, 3], chunk_size=3, head_stride=1)
+    torch.testing.assert_close(actual, expected)
+    with torch.autocast('cpu', dtype=torch.bfloat16):
+        under_autocast = car_attention_scores(q, k, [2, 3], chunk_size=3, head_stride=1)
+    torch.testing.assert_close(under_autocast, expected)
+    assert not torch.all(actual == 1)  # Softmax over only the car keys would fail.
+
+
+def test_mask_covers_each_frame_and_patch_mapping():
+    scores = torch.arange(32).float()
+    mask = select_car_mask(scores, (2, 4, 4), 0.25, 0, 0)
+    assert mask.reshape(2, -1).sum(1).tolist() == [4, 4]
+    expanded = select_car_mask(scores, (2, 4, 4), 0.25, 1, 1)
+    assert bool((expanded | mask).eq(expanded).all())
+    pixels = latent_mask(mask, (2, 4, 4), (1, 2, 2))
+    assert pixels.shape == (1, 1, 2, 8, 8)
+    assert pixels.sum() == mask.sum() * 4
+
+
+def test_token_positions_include_special_tokens_and_multiple_subtokens():
+    class Tokenizer:
+        def __call__(self, text, **kwargs):
+            return {'input_ids': [91, 92] if text == 'car' else [0, 7, 8, 91, 92, 1]}
+        def convert_ids_to_tokens(self, ids):
+            return list(map(str, ids))
+    assert car_token_positions(Tokenizer(), 'a bicycle and a car')[0] == [3, 4]
+
+
+class TupleLinear(nn.Linear):
+    def forward(self, x):
+        return super().forward(x), None
+
+
+class ModulatedNorm(nn.Module):
+    def forward(self, x, shift, scale):
+        return F.layer_norm(x, (x.shape[-1],)) * (1 + scale) + shift
+
+
+class ResidualNorm(nn.Module):
+    def forward(self, x, update, gate, shift, scale):
+        result = x + update * gate
+        return F.layer_norm(result, (result.shape[-1],)) * (1 + scale) + shift, result
+
+
+class Attention(nn.Module):
+    def forward(self, q, k, v):
+        return F.scaled_dot_product_attention(
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2),
+        ).transpose(1, 2)
+
+
+def rotate(x, cos, sin, is_neox_style=False):
+    # Same adjacent-pair layout as Wan, on CPU and preserving original positions.
+    cos, sin = cos[None, :, None], sin[None, :, None]
+    a, b = x[..., ::2], x[..., 1::2]
+    return torch.stack((a * cos - b * sin, b * cos + a * sin), dim=-1).flatten(-2)
+
+
+def wan_forward(class_name):
+    path = repo_root() / 'python/sglang/multimodal_gen/runtime/models/dits/wanvideo.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name)
+    function = copy.deepcopy(next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'forward'))
+    function.decorator_list = []
+    scope = dict(torch=torch, _is_cuda=False, USE_AITER=False, _apply_rotary_emb=rotate)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), 'exec'), scope)
+    return scope['forward']
+
+
+class TinyCross(nn.Module):
+    def __init__(self, forward):
+        super().__init__()
+        self.to_q = TupleLinear(8, 8)
+        self.to_k = TupleLinear(8, 8)
+        self.to_v = TupleLinear(8, 8)
+        self.to_out = TupleLinear(8, 8)
+        self.norm_q = self.norm_k = nn.Identity()
+        self.tp_rmsnorm = False
+        self.local_num_heads, self.head_dim = 2, 4
+        self.attn = Attention()
+        self.forward = forward.__get__(self)
+
+
+class TinyBlock(nn.Module):
+    def __init__(self, block_forward, cross_forward):
+        super().__init__()
+        self.scale_shift_table = nn.Parameter(torch.ones(1, 6, 8) * 0.1)
+        self.norm1 = ModulatedNorm()
+        self.to_q, self.to_k, self.to_v = (TupleLinear(8, 8) for _ in range(3))
+        self.to_out = TupleLinear(8, 8)
+        self.norm_q = self.norm_k = nn.Identity()
+        self.tp_rmsnorm = False
+        self.local_num_heads, self.dim_head = 2, 4
+        self.chai_kv_block_index = None
+        self.attn1 = Attention()
+        self.attn2 = TinyCross(cross_forward)
+        self.self_attn_residual_norm = ResidualNorm()
+        self.cross_attn_residual_norm = ResidualNorm()
+        self.ffn = nn.Sequential(nn.Linear(8, 16), nn.GELU(), nn.Linear(16, 8))
+        self.mlp_residual = lambda update, gate, residual: residual + gate * update
+        self.forward = block_forward.__get__(self)
+
+
+class TinyModel(nn.Module):
+    patch_size = (1, 2, 2)
+
+    def __init__(self):
+        super().__init__()
+        bf, cf = wan_forward('WanTransformerBlock'), wan_forward('WanT2VCrossAttention')
+        self.blocks = nn.ModuleList([TinyBlock(bf, cf) for _ in range(3)])
+        self.embed = nn.Linear(4, 8)
+        self.head = nn.Linear(8, 4)
+
+    def forward(self, x, text, step):
+        hidden = x.reshape(1, 1, 2, 2, 2, 2, 2).permute(0, 2, 3, 5, 1, 4, 6).reshape(1, 8, 4)
+        hidden = self.embed(hidden)
+        angle = torch.arange(8).float()[:, None] * torch.tensor([[0.2, 0.4]])
+        freqs = (angle.cos(), angle.sin())
+        temb = torch.full((1, 6, 8), 0.01 * (step + 1))
+        for block in self.blocks:
+            hidden = block(hidden, text, temb, freqs, None)
+        output = self.head(hidden).reshape(1, 2, 2, 2, 1, 2, 2)
+        return output.permute(0, 4, 1, 2, 5, 3, 6).reshape(1, 1, 2, 4, 4)
+
+
+class TinyStage:
+    def __init__(self, model, context):
+        self.transformer = model
+        self.context = context
+        torch.manual_seed(22)
+        self.positive = torch.randn(1, 5, 8)
+        self.negative = torch.randn(1, 5, 8)
+
+    def expand_timestep_before_forward(self, *args):
+        return args[2]
+
+    def _predict_noise_with_cfg(self, **kwargs):
+        step, batch = kwargs['timestep_index'], kwargs['batch']
+        outputs = []
+        for negative, text in ((False, self.positive), (True, self.negative)):
+            batch.is_cfg_negative = negative
+            self.context.current_timestep, self.context.forward_batch = step, batch
+            outputs.append(self.transformer(kwargs['latent_model_input'], text, step))
+        return outputs[1] + 2 * (outputs[0] - outputs[1])
+
+    def _run_denoising_step(self, ctx, step, batch, server):
+        prediction = self._predict_noise_with_cfg(
+            timestep_index=step.step_index, batch=batch, latent_model_input=ctx.latents,
+        )
+        ctx.latents = ctx.scheduler.step(prediction, step.t_device, ctx.latents, return_dict=False)[0]
+
+    def post_forward_for_ti2v_task(self, batch, server, reserved, latents, z):
+        return latents
+
+
+@torch.inference_mode()
+def tiny_run(experiment, stage, scheduler, mode):
+    experiment.begin_run(mode)
+    torch.manual_seed(1)
+    ctx = SimpleNamespace(
+        latents=torch.randn(1, 1, 2, 4, 4), scheduler=scheduler,
+        target_dtype=torch.float32, seq_len=8, reserved_frames_mask=None,
+        guidance=None, extra={}, cfg_policy=None, z=None, timesteps=scheduler.timesteps,
+    )
+    batch = SimpleNamespace(is_warmup=False, is_cfg_negative=False, image_latent=None)
+    for s in range(50):
+        step = SimpleNamespace(step_index=s, t_device=scheduler.timesteps[s],
+                               current_model=stage.transformer, attn_metadata=None,
+                               current_guidance_scale=2)
+        stage._run_denoising_step(ctx, step, batch, None)
+        assert torch.isfinite(ctx.latents).all()
+    return ctx.latents.clone(), experiment.audit(len(stage.transformer.blocks))
+
+
+def test_actual_wan_forward_hooks_match_dense_when_mask_is_full(tmp_path, scheduler_class):
+    torch.manual_seed(3)
+    context = SimpleNamespace()
+    stage = TinyStage(TinyModel(), context)
+    original = stage._run_denoising_step
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], car_fraction=1,
+                                   spatial_radius=0, temporal_radius=0,
+                                   context_getter=lambda: context)
+    experiment.install(stage)
+    try:
+        _, source = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
+        hybrid, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid')
+        dense, control = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'dense')
+        torch.testing.assert_close(hybrid, dense, rtol=2e-6, atol=2e-6)
+        assert source['counts']['source_captures'] == 30
+        assert report['counts']['source_injections'] == control['counts']['source_injections'] == 30
+    finally:
+        experiment.close()
+    assert stage._run_denoising_step == original
+
+
+def test_actual_wan_forward_skips_inactive_tokens_and_uses_last_full_kv(tmp_path, scheduler_class):
+    torch.manual_seed(3)
+    context = SimpleNamespace()
+    stage = TinyStage(TinyModel(), context)
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], car_fraction=0.25,
+                                   spatial_radius=0, temporal_radius=0,
+                                   context_getter=lambda: context)
+    experiment.install(stage)
+    try:
+        tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
+        _, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid')
+        assert report['transformer_token_compute_fraction'] == (39 + 11 * 0.25) / 50
+        events = [e for e in report['attention'] if e['context'] == 'fresh_car_and_cached_target']
+        assert len(events) == 11 * 2 * 2  # Partial steps, CFG branches, deeper layers.
+        for event in events:
+            assert event['queries'] == 2 and event['context_tokens'] == 8
+            assert event['cache_step'] == (2 if event['step'] <= 5 else 6 if event['step'] <= 10 else 11)
+        assert len(list((tmp_path / 'masks').glob('*.npz'))) == 3
+        assert [e['active_tokens'] for e in report['masks']] == [2, 2, 2]
+    finally:
+        experiment.close()
+
+
+def test_inactive_kv_is_unchanged_while_active_entries_refresh(tmp_path):
+    context = SimpleNamespace(forward_batch=SimpleNamespace(is_cfg_negative=False))
+    experiment = ChaiHSAExperiment(tmp_path, [0], [1], context_getter=lambda: context)
+    experiment.begin_run('hybrid')
+    experiment.step, experiment.partial, experiment.num_tokens = 1, False, 4
+    q, k, v = (torch.randn(1, 4, 2, 4) for _ in range(3))
+    hook = experiment.self_attention_hook(1)
+    hook(None, (q, k, v))
+    old_k, old_v = k.clone(), v.clone()
+    experiment.step, experiment.partial = 2, True
+    experiment.active_indices = torch.tensor([1, 3])
+    fresh_k, fresh_v = torch.ones(1, 2, 2, 4), torch.ones(1, 2, 2, 4) * 2
+    _, actual_k, actual_v = hook(None, (q[:, :2], fresh_k, fresh_v))
+    torch.testing.assert_close(actual_k[:, [0, 2]], old_k[:, [0, 2]], rtol=0, atol=0)
+    torch.testing.assert_close(actual_v[:, [0, 2]], old_v[:, [0, 2]], rtol=0, atol=0)
+    torch.testing.assert_close(actual_k[:, [1, 3]], fresh_k, rtol=0, atol=0)
+    torch.testing.assert_close(actual_v[:, [1, 3]], fresh_v, rtol=0, atol=0)
+    # A negative branch cannot silently consume the positive cache.
+    context.forward_batch.is_cfg_negative = True
+    with pytest.raises(RuntimeError, match='no target full-step'):
+        hook(None, (q[:, :2], fresh_k, fresh_v))
