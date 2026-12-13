@@ -11,7 +11,7 @@ set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 export OUTPUT_DIR="$SCRATCH/sglang/outputs/week15/experiment3/wan_chai_q_vbench/${SLURM_JOB_ID:-manual}"
 
-# A records first-block Q; B reuses it at steps 2-4 in both CFG branches.
+# A records first-block Q at step 40; B reuses it at steps 2-4 in both CFG branches.
 MODEL_PATH="Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
 STEPS_A=50
 STEPS_B=10

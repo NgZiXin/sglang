@@ -1,4 +1,4 @@
-"""Generate Wan B using first-block Q cached from request A."""
+"""Generate Wan B using first-block Q cached from request A's step 40."""
 
 import argparse
 import csv
@@ -16,7 +16,7 @@ def parse_args():
     parser.add_argument("--negative-prompt", default=None,
                         help="Shared by all runs; omit to use the model default")
     parser.add_argument("--steps-a", type=int, required=True,
-                        help="Denoising steps for source request A (at least 4)")
+                        help="Denoising steps for source request A (at least 40)")
     parser.add_argument("--steps-b", type=int, required=True,
                         help="Denoising steps for cached B (at least 4)")
     parser.add_argument("--flow-shift", type=float, required=True,
@@ -31,41 +31,22 @@ def parse_args():
     parser.add_argument("--guidance-scale", type=float, default=5.0)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    if args.steps_a < 4 or args.steps_b < 4:
-        parser.error("--steps-a and --steps-b must be at least 4 for steps 2-4 reuse")
+    if args.steps_a < 40:
+        parser.error("--steps-a must be at least 40 to capture Q at A step 40")
+    if args.steps_b < 4:
+        parser.error("--steps-b must be at least 4 for steps 2-4 reuse")
     if args.guidance_scale <= 1:
         parser.error("--guidance-scale must exceed 1 to exercise both CFG branches")
     return args
 
 
-def build_cache_mapping(config, steps_a, steps_b):
-    from sglang.multimodal_gen.runtime.models.schedulers.scheduling_flow_unipc_multistep import (
-        FlowUniPCMultistepScheduler,
-    )
-
-    # Construct exactly the same schedules as WanPipeline. Use sigmas rather
-    # than integer timesteps, which lose precision through truncation.
-    schedules = []
-    for num_steps in (steps_a, steps_b):
-        scheduler = FlowUniPCMultistepScheduler(
-            shift=config.flow_shift, timestep_schedule=config.wan_timestep_schedule,
-        )
-        scheduler.set_timesteps(num_steps, device="cpu")
-        schedules.append(scheduler.sigmas[:-1].tolist())
-    sigmas_a, sigmas_b = schedules
-    # B evaluations 2-4, excluding the terminal sigma from both schedules.
-    source_steps = [
-        min(range(steps_a), key=lambda i: abs(sigmas_a[i] - sigmas_b[j]))
-        for j in (1, 2, 3)
-    ]
-    mapping = [
-        dict(
-            a_step=i + 1, b_step=j + 1,
-            a_sigma=sigmas_a[i], b_sigma=sigmas_b[j],
-            sigma_difference=abs(sigmas_a[i] - sigmas_b[j]),
-        )
-        for i, j in zip(source_steps, (1, 2, 3))
-    ]
+def build_cache_mapping(steps_a, steps_b):
+    """Use A's one-based step 40 for every injection at B steps 2-4."""
+    if steps_a < 40 or steps_b < 4:
+        raise ValueError("Require at least 40 A steps and 4 B steps")
+    # Runtime indices are zero-based; audit metadata uses one-based steps.
+    source_steps = [39, 39, 39]
+    mapping = [dict(a_step=40, b_step=step) for step in (2, 3, 4)]
     return source_steps, mapping
 
 
@@ -136,7 +117,7 @@ def main(args):
     )
     set_global_server_args(server)
     source_steps, cache_mapping = build_cache_mapping(
-        server.pipeline_config, args.steps_a, args.steps_b,
+        args.steps_a, args.steps_b,
     )
     reuse = QueryReuse(source_steps)
     handle = None
@@ -167,7 +148,7 @@ def main(args):
         (output_dir / 'experiment.json').write_text(json.dumps(dict(
             model_path=args.model_path, prompt_a=args.prompt_a, prompt_b=args.prompt_b,
             settings=settings, cache_id=cache_id, cache_steps=[2, 3, 4],
-            cache_mapping=cache_mapping, cache_mapping_policy='nearest_sigma',
+            cache_mapping=cache_mapping, cache_mapping_policy='fixed_source_step', source_q_step=40,
             steps_by_run={'a_full': args.steps_a, 'b_chai_q': args.steps_b},
             block_index=0, cfg_branches=['positive', 'negative'],
             cache_format='projected Q after QK norm/RoPE; K/V remain fresh',
