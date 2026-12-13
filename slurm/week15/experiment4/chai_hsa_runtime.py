@@ -7,6 +7,7 @@ All step indices in this module are zero-based; audit files use one-based steps.
 from __future__ import annotations
 
 import copy
+import inspect
 import math
 from collections import Counter
 from pathlib import Path
@@ -291,7 +292,10 @@ class ChaiHSAExperiment:
         return latent_mask(self.token_mask, self.grid, self.patch_size)
 
     def block_pre_hook(self, index):
+        signature = None
+
         def hook(module, args, kwargs):
+            nonlocal signature
             if self.mode == "off":
                 return None
             context = self.context()
@@ -305,9 +309,23 @@ class ChaiHSAExperiment:
             if not self.partial:
                 self.counts["evaluated_token_blocks"] += self.num_tokens
                 return None
-            if len(args) != 5 or kwargs:
-                raise RuntimeError("Unexpected Wan block call signature")
-            hidden, text, temb, freqs, rope_cache = args
+            # Wan passes rope_cos_sin_cache by keyword. Bind by the actual
+            # forward signature so positional, keyword, and default arguments
+            # are all handled without assuming a particular calling convention.
+            if signature is None:
+                signature = inspect.signature(module.forward)
+            try:
+                bound = signature.bind(*args, **kwargs)
+                bound.apply_defaults()
+            except TypeError as error:
+                raise RuntimeError(
+                    f"Cannot bind Wan block {index} call: {len(args)} positional "
+                    f"arguments, keywords={list(kwargs)}, signature={signature}"
+                ) from error
+            hidden = bound.arguments["hidden_states"]
+            temb = bound.arguments["temb"]
+            freqs = bound.arguments["freqs_cis"]
+            rope_cache = bound.arguments["rope_cos_sin_cache"]
             if hidden.ndim != 3 or temb.ndim != 3:
                 raise RuntimeError("Only the Wan2.1 T2V block layout is supported")
             if index == 0:
@@ -319,7 +337,10 @@ class ChaiHSAExperiment:
             if rope_cache is not None:
                 rope_cache = rope_cache.index_select(0, self.active_indices)
             self.counts["evaluated_token_blocks"] += self.active_indices.numel()
-            return (hidden, text, temb, freqs, rope_cache), kwargs
+            bound.arguments["hidden_states"] = hidden
+            bound.arguments["freqs_cis"] = freqs
+            bound.arguments["rope_cos_sin_cache"] = rope_cache
+            return bound.args, bound.kwargs
         return hook
 
     def last_block_hook(self, module, args, output):
