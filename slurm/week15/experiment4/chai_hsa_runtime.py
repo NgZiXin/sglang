@@ -417,8 +417,11 @@ class ChaiHSAExperiment:
                     raise RuntimeError("Source and target latent grids/noise schedules must match exactly")
             if experiment.mode != "hybrid":
                 return experiment.original_step(ctx, step, batch, server_args)
-            if batch.image_latent is not None or ctx.guidance is not None:
-                raise ValueError("Only Wan2.1 T2V without image/embedded guidance is supported")
+            if batch.image_latent is not None:
+                raise ValueError("Only Wan2.1 T2V without image latents is supported")
+            # PipelineConfig creates a guidance tensor by default, including
+            # for Wan2.1. Wan accepts and ignores it; pass it through unchanged
+            # just like the stock denoising stage instead of rejecting the run.
             if experiment.solver is None:
                 if len(ctx.timesteps) != NUM_STEPS:
                     raise ValueError("The agreed schedule requires 50 steps")

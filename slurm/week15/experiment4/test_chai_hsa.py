@@ -324,6 +324,7 @@ class TinyStage:
 
     def _predict_noise_with_cfg(self, **kwargs):
         step, batch = kwargs['timestep_index'], kwargs['batch']
+        self.last_guidance = kwargs.get('guidance')
         outputs = []
         for negative, text in ((False, self.positive), (True, self.negative)):
             batch.is_cfg_negative = negative
@@ -342,13 +343,13 @@ class TinyStage:
 
 
 @torch.inference_mode()
-def tiny_run(experiment, stage, scheduler, mode):
+def tiny_run(experiment, stage, scheduler, mode, guidance=None):
     experiment.begin_run(mode)
     torch.manual_seed(1)
     ctx = SimpleNamespace(
         latents=torch.randn(1, 1, 2, 4, 4), scheduler=scheduler,
         target_dtype=torch.float32, seq_len=8, reserved_frames_mask=None,
-        guidance=None, extra={}, cfg_policy=None, z=None, timesteps=scheduler.timesteps,
+        guidance=guidance, extra={}, cfg_policy=None, z=None, timesteps=scheduler.timesteps,
     )
     batch = SimpleNamespace(is_warmup=False, is_cfg_negative=False, image_latent=None)
     for s in range(50):
@@ -360,7 +361,8 @@ def tiny_run(experiment, stage, scheduler, mode):
     return ctx.latents.clone(), experiment.audit(len(stage.transformer.blocks))
 
 
-def test_actual_wan_forward_hooks_match_dense_when_mask_is_full(tmp_path, scheduler_class):
+@pytest.mark.parametrize('guidance', [None, torch.tensor([6.0])], ids=['no_guidance', 'wan_default_guidance'])
+def test_actual_wan_forward_hooks_match_dense_when_mask_is_full(tmp_path, scheduler_class, guidance):
     torch.manual_seed(3)
     context = SimpleNamespace()
     stage = TinyStage(TinyModel(), context)
@@ -371,7 +373,8 @@ def test_actual_wan_forward_hooks_match_dense_when_mask_is_full(tmp_path, schedu
     experiment.install(stage)
     try:
         _, source = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
-        hybrid, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid')
+        hybrid, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid', guidance)
+        assert stage.last_guidance is guidance
         dense, control = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'dense')
         torch.testing.assert_close(hybrid, dense, rtol=2e-6, atol=2e-6)
         assert source['counts']['source_captures'] == 30
