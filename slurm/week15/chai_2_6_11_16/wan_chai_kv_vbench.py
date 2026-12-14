@@ -1,4 +1,4 @@
-"""Run 50-step A and custom 11-step B, injecting A K/V at 997/992/980/949."""
+"""Run 50-step A and custom 12-step B, injecting A K/V at 997/992/983/969/949."""
 
 import argparse
 import csv
@@ -9,9 +9,9 @@ from pathlib import Path
 
 
 # Exact subset of the baseline 50-step schedule, using zero-based indices.
-B_SOURCE_INDICES = (0, 1, 3, 7, 15, 20, 25, 30, 35, 40, 45)
-B_TIMESTEPS = (999, 997, 992, 980, 949, 923, 888, 842, 774, 666, 470)
-TARGET_STEPS = (1, 2, 3, 4)
+B_SOURCE_INDICES = (0, 1, 3, 6, 10, 15, 20, 25, 30, 35, 40, 45)
+B_TIMESTEPS = (999, 997, 992, 983, 969, 949, 923, 888, 842, 774, 666, 470)
+TARGET_STEPS = (1, 2, 3, 4, 5)
 SOURCE_STEPS = tuple(B_SOURCE_INDICES[j] for j in TARGET_STEPS)
 
 
@@ -24,7 +24,7 @@ def parse_args(argv=None):
                         help="Shared by all runs; omit to use the model default")
     parser.add_argument("--steps-a", type=int, choices=(50,), default=50,
                         help="Denoising steps for source request A")
-    parser.add_argument("--steps-b", type=int, choices=(11,), default=11,
+    parser.add_argument("--steps-b", type=int, choices=(12,), default=12,
                         help="Denoising steps for the custom B schedule")
     parser.add_argument("--flow-shift", type=float, choices=(8.0,), default=8.0,
                         help="Flow shift used by both A and B")
