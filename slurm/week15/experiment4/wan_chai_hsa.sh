@@ -27,8 +27,8 @@ python3 -u "$REPO_DIR/slurm/week15/experiment4/wan_chai_hsa.py" \
   --seed 42 \
   --car-fraction 0.30 \
   --mask-layers 5,10,15,20,25,30 \
-  --mask-spatial-radius 1 \
-  --mask-temporal-radius 1 \
+  --mask-spatial-radius 0 \
+  --mask-temporal-radius 0 \
   --output-dir "$OUTPUT_DIR" \
   "$@" 2>&1 | tee "$OUTPUT_DIR/experiment.log"
 

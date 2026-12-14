@@ -65,7 +65,7 @@ def car_attention_scores(q, k, positions, chunk_size=256, head_stride=2):
     return torch.cat(scores)
 
 
-def select_car_mask(scores, grid, fraction, spatial_radius=1, temporal_radius=1):
+def select_car_mask(scores, grid, fraction, spatial_radius=0, temporal_radius=0):
     """Select a per-latent-frame top fraction, then expand the candidate region."""
     if not 0 < fraction <= 1 or min(spatial_radius, temporal_radius) < 0:
         raise ValueError("Invalid mask coverage or dilation radius")
@@ -205,7 +205,7 @@ class MultirateUniPC:
 
 class ChaiHSAExperiment:
     def __init__(self, output_dir, car_positions, mask_layers, car_fraction=0.30,
-                 spatial_radius=1, temporal_radius=1, score_chunk=256, head_stride=2,
+                 spatial_radius=0, temporal_radius=0, score_chunk=256, head_stride=2,
                  context_getter=None):
         self.output_dir = Path(output_dir)
         self.car_positions = car_positions

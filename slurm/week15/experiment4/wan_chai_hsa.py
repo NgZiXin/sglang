@@ -24,8 +24,8 @@ def parse_args(argv=None):
                         help='Top attention fraction per latent frame, before dilation')
     parser.add_argument('--mask-layers', default='5,10,15,20,25,30',
                         help='One-based cross-attention layers to average')
-    parser.add_argument('--mask-spatial-radius', type=int, default=1)
-    parser.add_argument('--mask-temporal-radius', type=int, default=1)
+    parser.add_argument('--mask-spatial-radius', type=int, default=0)
+    parser.add_argument('--mask-temporal-radius', type=int, default=0)
     parser.add_argument('--score-chunk', type=int, default=256)
     parser.add_argument('--mask-head-stride', type=int, default=2)
     parser.add_argument('--dense-control', action='store_true',
@@ -62,7 +62,9 @@ def experiment_plan(args):
         partial_steps=[s for s in range(1, 51) if s not in full],
         injection_steps=list(range(2, 17)), injection_block=1,
         injection_policy='matching_sigma_source_KV_both_CFG_branches',
-        mask_refresh_steps=[2, 6, 11], mask_policy='per_frame_top_fraction_then_3D_dilation',
+        mask_refresh_steps=[2, 6, 11],
+        mask_policy=('per_frame_top_fraction' if args.mask_spatial_radius == args.mask_temporal_radius == 0
+                     else 'per_frame_top_fraction_then_3D_dilation'),
         car_fraction_before_dilation=args.car_fraction,
         mask_spatial_radius=args.mask_spatial_radius,
         mask_temporal_radius=args.mask_temporal_radius,
