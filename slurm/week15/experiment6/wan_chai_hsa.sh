@@ -1,11 +1,11 @@
 #!/bin/bash
-#SBATCH --job-name=wan-chai-piano-active-only
+#SBATCH --job-name=wan-chai-piano-full-context
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:h100-96:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
 #SBATCH --time=2:00:00
-#SBATCH --output=wan-chai-piano-active-only-%j.out
+#SBATCH --output=wan-chai-piano-full-context-%j.out
 
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
@@ -14,7 +14,7 @@ setup_sglang_env
 
 # One fixed prompt pair: "A person is playing harp" -> "A person is playing piano".
 # Source and target both use 50 steps. Add --dense-control for a matched dense B.
-# Partial self-attention uses fresh active-token K/V only, with no K/V insertion.
+# Partial piano queries attend all target K/V; block 1 has no source injection.
 python3 -u "$REPO_DIR/slurm/week15/experiment6/wan_chai_hsa.py" \
   --model-path "Wan-AI/Wan2.1-T2V-1.3B-Diffusers" \
   --steps-a 50 \

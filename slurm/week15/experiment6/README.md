@@ -1,4 +1,4 @@
-# CHAI partial-attention ablation: harp to piano
+# CHAI full-context partial attention: harp to piano
 
 This experiment copies experiment 5 and uses Wan2.1-T2V-1.3B for the fixed pair
 `A person is playing harp` -> `A person is playing piano`.
@@ -42,13 +42,18 @@ indices match exactly. This is replacement, not concatenation.
 During partial evaluations, only the selected tokens enter each block's QKV
 projections, self-attention queries, cross-attention, and feed-forward network.
 Their queries retain the original 3D RoPE positions. In every block, including
-block 1, partial self-attention uses only the freshly projected Q/K/V of active
-tokens. No source K/V is inserted, no inactive target K/V is inserted, and no
-K/V bank is concatenated. With M active tokens, these calls attend M queries
-against M keys, rather than the full N-token video context. Normal text
+block 1, partial self-attention uses freshly projected active-token queries
+against the complete N-token TARGET K/V bank: active entries are refreshed at
+the current step, and inactive entries remain cached from the most recent full
+target evaluation. With M active tokens, these calls attend M queries against
+N keys. No source K/V is injected during partial steps. Normal text
 cross-attention remains enabled for active tokens.
 
-No target video K/V cache is allocated, since it would never be consumed.
+The first-layer target cache is captured BEFORE replacing K/V with source K/V
+at a full step. For example, partial step 3 combines fresh piano K/V from target
+step 3 with inactive target K/V captured at step 2, including in block 1; it
+does not indirectly reuse source step-2 K/V. Deeper blocks use the same target
+cache/update mechanism. A full-target bank is retained per layer and CFG branch.
 Both CFG branches use the same video-token mask. Inactive queries are not
 recomputed on partial steps. No deep-block residual caching is used. The stock
 patch embedding and final output head remain full-grid linear operations;
@@ -87,8 +92,8 @@ The coarse solver commits predictions only at genuine full evaluations
 grid; it is not shifted a second time.
 
 As in experiment 5, this copy does not construct intermediate inactive states
-at noise levels 3, 4, and 5. Partial forwards consume only active piano latents
-and their native self-attention K/V, along with ordinary text conditioning.
+at noise levels 3, 4, and 5. Partial forwards consume active piano latents,
+fresh active K/V and cached inactive target K/V, along with text conditioning.
 Wan's patch embedding uses non-overlapping patches, so inactive input patches
 cannot change the active patch embeddings.
 
@@ -108,9 +113,9 @@ prediction (order-1 startup) rather than pretending those coordinates had fine
 predictions at skipped steps. Mask contraction preserves valid fine history.
 This also handles the transition to all-active computation at step 16.
 
-This is a proposed multirate adaptation of UniPC and an active-only attention
-ablation, not vanilla HSA's full-context cached attention or cached Euler update.
-Inactive video context is absent from partial self-attention. GPU generation and mask quality must be checked
+This is a proposed multirate adaptation of UniPC with full-context cached target
+attention, not vanilla HSA's cached Euler update. Inactive target K/V can be
+stale between full evaluations. GPU generation and mask quality must be checked
 on the cluster; CPU tests validate the formulas, state isolation, hooks, and
 cache/schedule invariants.
 
@@ -121,7 +126,8 @@ cache/schedule invariants.
 - `masks/step_02.npz`, `step_06.npz`, `step_11.npz`: float attention scores and
   boolean masks in [latent frame, token height, token width] order.
 - Per-run `*_audit.json`: branch/layer calls, full-step source injections,
-  active-only query/key lengths, mask coverage, regional solver commits/restarts, cache sizes,
+  partial query/full-key lengths, target cache origin and anchor steps, mask
+  coverage, regional solver commits/restarts, cache sizes,
   and actual transformer token work relative to dense execution.
 - Per-run performance JSON, `summary.csv`, and `experiment.log`.
 

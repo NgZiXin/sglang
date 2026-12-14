@@ -187,7 +187,7 @@ class MultirateUniPC:
                 restarted = True
             self.mask = next_mask.clone()
 
-        # Partial forwards only consume active-token latents and native K/V.
+        # Partial forwards consume active-token latents and full-context K/V.
         # Keep inactive coordinates at the corrected full anchor until the next
         # input is a genuine full evaluation (or the terminal clean latent).
         endpoint_due = step + 1 in self.full_steps or step + 1 == self.num_steps
@@ -380,18 +380,30 @@ class ChaiHSAExperiment:
                     self.source_kv[(self.step, negative)] = (k.detach().clone(), v.detach().clone())
                     self.counts["source_captures"] += 1
                 return None
-            if self.partial:
-                # No source replacement, inactive-token cache, or concatenation.
-                # The block already projected Q/K/V from active tokens only.
-                if k.shape[1] != expected or v.shape[1] != expected:
-                    raise RuntimeError("Partial self-attention must use only fresh active-token K/V")
-                self.counts["partial_native_attention_calls"] += 1
-                self.attention_events.append(dict(
-                    step=self.step + 1, layer=index + 1, negative=negative,
-                    queries=q.shape[1], context_tokens=k.shape[1],
-                    context="fresh_active_only", cache_step=None,
-                ))
-                return None
+            if self.mode == "hybrid":
+                cache_key = (index, negative)
+                if not self.partial:
+                    # Save the TARGET projections before any first-block source
+                    # replacement. Later partial steps must not inherit source
+                    # K/V through the first-block inactive-token cache.
+                    self.target_kv[cache_key] = (k.detach().clone(), v.detach().clone(), self.step)
+                    self.counts["target_full_kv_refreshes"] += 1
+                else:
+                    if k.shape[1] != expected or v.shape[1] != expected:
+                        raise RuntimeError("Partial projections must contain only active tokens")
+                    if cache_key not in self.target_kv:
+                        raise RuntimeError("A partial step has no target full-step K/V cache")
+                    full_k, full_v, full_step = self.target_kv[cache_key]
+                    full_k.index_copy_(1, self.active_indices, k)
+                    full_v.index_copy_(1, self.active_indices, v)
+                    self.counts["partial_kv_uses"] += 1
+                    self.attention_events.append(dict(
+                        step=self.step + 1, layer=index + 1, negative=negative,
+                        queries=q.shape[1], context_tokens=full_k.shape[1],
+                        context="fresh_piano_and_cached_target", cache_step=full_step + 1,
+                        cache_origin="target_projections",
+                    ))
+                    return q, full_k, full_v
             if index == 0 and self.step in INJECT_STEPS:
                 saved = self.source_kv.get((self.step, negative))
                 if saved is None:
@@ -492,16 +504,18 @@ class ChaiHSAExperiment:
                 raise RuntimeError("Mask refresh schedule was not followed")
             if self.solver.next_step != NUM_STEPS:
                 raise RuntimeError("Regional scheduler did not finish")
-            if self.target_kv or self.counts["target_full_kv_refreshes"] or self.counts["partial_kv_uses"]:
-                raise RuntimeError("Experiment 6 must not cache or insert inactive target K/V")
             expected_partial_calls = 2 * (NUM_STEPS - len(FULL_STEPS)) * num_layers
-            if self.counts["partial_native_attention_calls"] != expected_partial_calls:
-                raise RuntimeError("Unexpected number of native partial self-attention calls")
+            if (self.counts["target_full_kv_refreshes"] != 2 * len(FULL_STEPS) * num_layers
+                    or self.counts["partial_kv_uses"] != expected_partial_calls
+                    or len(self.target_kv) != 2 * num_layers):
+                raise RuntimeError("Unexpected full-context target K/V cache counts")
             for event in self.attention_events:
-                if event["context"] == "fresh_active_only":
-                    if (event["step"] - 1 in FULL_STEPS or event["cache_step"] is not None
-                            or event["context_tokens"] != event["queries"]):
-                        raise RuntimeError("A partial attention call used non-active K/V")
+                if event["context"] == "fresh_piano_and_cached_target":
+                    expected_anchor = max(s for s in FULL_STEPS if s < event["step"] - 1) + 1
+                    if (event["step"] - 1 in FULL_STEPS or event["cache_step"] != expected_anchor
+                            or event["context_tokens"] != self.num_tokens
+                            or event["cache_origin"] != "target_projections"):
+                        raise RuntimeError("A partial attention call used the wrong target K/V context")
                 elif event["step"] - 1 not in FULL_STEPS:
                     raise RuntimeError("Source K/V must not be inserted at a partial step")
         dense_work = 2 * NUM_STEPS * num_layers * self.num_tokens

@@ -78,8 +78,10 @@ def test_schedule_and_cli():
     assert len(FULL_STEPS) == 39
     assert plan['partial_steps'] == [3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15]
     assert plan['injection_steps'] == [2, 6, 11, 16]
-    assert plan['partial_attention_kv'] == 'fresh_active_target_only'
-    assert plan['inactive_kv'] == 'not_cached_or_inserted'
+    assert plan['partial_attention_kv'] == 'fresh_active_and_cached_inactive_target_full_sequence'
+    assert plan['inactive_kv'] == 'last_completed_full_target_step_at_every_layer_including_first'
+    assert plan['first_block_partial_source_injection'] is False
+    assert plan['target_kv_cache_origin'] == 'target_projections_before_source_replacement'
     assert plan['mask_refresh_steps'] == [2, 6, 11]
     assert plan['piano_fractions_before_dilation'] == [0.75, 0.50, 0.25]
     assert [phase['fraction'] for phase in plan['mask_phases']] == [0.75, 0.50, 0.25]
@@ -469,7 +471,7 @@ def test_actual_wan_forward_hooks_match_dense_when_mask_is_full(tmp_path, schedu
 
 
 @pytest.mark.parametrize('actual_model_forward', [False, True], ids=['positional_blocks', 'actual_wan_model_forward'])
-def test_actual_wan_forward_uses_only_active_kv_on_partial_steps(tmp_path, scheduler_class, actual_model_forward):
+def test_actual_wan_forward_uses_full_target_kv_on_partial_steps(tmp_path, scheduler_class, actual_model_forward):
     torch.manual_seed(3)
     context = SimpleNamespace()
     model = ActualWanTinyModel(context) if actual_model_forward else TinyModel()
@@ -489,17 +491,22 @@ def test_actual_wan_forward_uses_only_active_kv_on_partial_steps(tmp_path, sched
         observed.clear()
         _, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid')
         assert report['transformer_token_compute_fraction'] == (39 + 11 * 0.25) / 50
-        events = [e for e in report['attention'] if e['context'] == 'fresh_active_only']
+        events = [e for e in report['attention'] if e['context'] == 'fresh_piano_and_cached_target']
         assert len(events) == 11 * 2 * 3  # Partial steps, CFG branches, all layers.
         for event in events:
-            assert event['queries'] == event['context_tokens'] == 2
-            assert event['cache_step'] is None
+            assert event['queries'] == 2 and event['context_tokens'] == 8
+            assert event['cache_step'] == (2 if event['step'] <= 5 else 6 if event['step'] <= 10 else 11)
+            assert event['cache_origin'] == 'target_projections'
         for step, layer, queries, keys, values in observed:
             expected = 8 if step in FULL_STEPS else 2
-            assert queries == keys == values == expected
+            assert queries == expected and keys == values == 8
         assert len(observed) == 50 * 2 * 3
-        assert report['target_cache_bytes'] == 0 and not experiment.target_kv
+        assert report['target_cache_bytes'] > 0 and len(experiment.target_kv) == 6
+        assert report['counts']['target_full_kv_refreshes'] == 39 * 2 * 3
+        assert report['counts']['partial_kv_uses'] == 11 * 2 * 3
         assert report['counts']['source_injections'] == 8
+        assert all(event['step'] in [2, 6, 11, 16] for event in report['attention']
+                   if event['context'] == 'matching_noise_source')
         assert len(list((tmp_path / 'masks').glob('*.npz'))) == 3
         assert [e['active_tokens'] for e in report['masks']] == [2, 2, 2]
     finally:
@@ -510,24 +517,42 @@ def test_actual_wan_forward_uses_only_active_kv_on_partial_steps(tmp_path, sched
 
 @pytest.mark.parametrize('index', [0, 1, 2])
 @pytest.mark.parametrize('negative', [False, True])
-def test_partial_attention_passes_fresh_kv_through_even_if_external_caches_exist(tmp_path, index, negative):
+def test_partial_attention_uses_target_cache_captured_before_source_replacement(tmp_path, index, negative):
     context = SimpleNamespace(forward_batch=SimpleNamespace(is_cfg_negative=negative))
     experiment = ChaiHSAExperiment(tmp_path, [0], [1], context_getter=lambda: context)
     experiment.begin_run('hybrid')
-    experiment.step, experiment.partial, experiment.num_tokens = 2, True, 4
-    experiment.active_indices = torch.tensor([1, 3])
-    q, k, v = (torch.randn(1, 2, 2, 4) for _ in range(3))
+    experiment.step, experiment.partial, experiment.num_tokens = 1, False, 4
+    q, k, v = (torch.randn(1, 4, 2, 4) for _ in range(3))
     poison_k, poison_v = torch.full((1, 4, 2, 4), 999.0), torch.full((1, 4, 2, 4), -999.0)
+    experiment.source_kv[(1, negative)] = (poison_k, poison_v)
     experiment.source_kv[(2, negative)] = (poison_k, poison_v)
-    experiment.target_kv[(index, negative)] = (poison_k, poison_v, 1)
     hook = experiment.self_attention_hook(index)
     old_k, old_v = k.clone(), v.clone()
-    assert hook(None, (q, k, v)) is None
-    torch.testing.assert_close(k, old_k, rtol=0, atol=0)
-    torch.testing.assert_close(v, old_v, rtol=0, atol=0)
+    full_result = hook(None, (q, k, v))
+    if index == 0:
+        assert full_result[1] is poison_k and full_result[2] is poison_v
+    else:
+        assert full_result is None
+    cached_k, cached_v, cached_step = experiment.target_kv[(index, negative)]
+    torch.testing.assert_close(cached_k, old_k, rtol=0, atol=0)
+    torch.testing.assert_close(cached_v, old_v, rtol=0, atol=0)
+    assert cached_step == 1
+
+    experiment.step, experiment.partial = 2, True
+    experiment.active_indices = torch.tensor([1, 3])
+    fresh_k, fresh_v = torch.randn(1, 2, 2, 4), torch.randn(1, 2, 2, 4)
+    _, actual_k, actual_v = hook(None, (q[:, :2], fresh_k, fresh_v))
+    assert actual_k.shape[1] == actual_v.shape[1] == 4
+    torch.testing.assert_close(actual_k[:, [0, 2]], old_k[:, [0, 2]], rtol=0, atol=0)
+    torch.testing.assert_close(actual_v[:, [0, 2]], old_v[:, [0, 2]], rtol=0, atol=0)
+    torch.testing.assert_close(actual_k[:, [1, 3]], fresh_k, rtol=0, atol=0)
+    torch.testing.assert_close(actual_v[:, [1, 3]], fresh_v, rtol=0, atol=0)
     event = experiment.attention_events[-1]
-    assert event['context'] == 'fresh_active_only' and event['cache_step'] is None
-    assert event['queries'] == event['context_tokens'] == 2
+    assert event['context'] == 'fresh_piano_and_cached_target' and event['cache_step'] == 2
+    assert event['queries'] == 2 and event['context_tokens'] == 4
+    context.forward_batch.is_cfg_negative = not negative
+    with pytest.raises(RuntimeError, match='no target full-step'):
+        hook(None, (q[:, :2], fresh_k, fresh_v))
 
 
 @pytest.mark.parametrize('call_style', ['positional', 'keyword_rope', 'all_keywords', 'default_rope'])
@@ -579,10 +604,10 @@ def test_phase_fractions_control_actual_sparse_query_counts(tmp_path, scheduler_
         assert [event['requested_fraction_before_dilation'] for event in report['masks']] == [0.75, 0.50, 0.25]
         assert report['transformer_token_compute_fraction'] == (39 + 3 * .75 + 4 * .50 + 4 * .25) / 50
         for event in report['attention']:
-            if event['context'] == 'fresh_active_only':
+            if event['context'] == 'fresh_piano_and_cached_target':
                 expected = 6 if event['step'] <= 5 else 4 if event['step'] <= 10 else 2
                 assert event['queries'] == expected
-                assert event['context_tokens'] == expected
+                assert event['context_tokens'] == 8
     finally:
         experiment.close()
 
