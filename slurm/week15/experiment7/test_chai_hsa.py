@@ -82,8 +82,8 @@ def test_schedule_and_cli():
     assert plan['mask_refresh_steps'] == [2, 6, 11]
     assert plan['mask_policy'] == 'per_frame_cumulative_attention_mass'
     assert plan['mask_normalization'] == 'spatial_patches_within_each_latent_frame'
-    assert plan['piano_attention_mass_fractions'] == [0.75, 0.50, 0.25]
-    assert [phase['attention_mass'] for phase in plan['mask_phases']] == [0.75, 0.50, 0.25]
+    assert plan['piano_attention_mass_fractions'] == [0.90, 0.90, 0.90]
+    assert [phase['attention_mass'] for phase in plan['mask_phases']] == [0.90, 0.90, 0.90]
     uniform = experiment_plan(parse_args(['--output-dir', 'unused', '--piano-fraction', '0.4']))
     assert uniform['piano_attention_mass_fractions'] == [0.4, 0.4, 0.4]
     assert all(s in FULL_STEPS for s in MASK_STEPS)
@@ -261,7 +261,7 @@ def test_attention_mass_rejects_invalid_weights(bad_score):
 
 def test_zero_attention_fallback_and_normalized_maps_are_audited(tmp_path):
     import numpy as np
-    experiment = ChaiHSAExperiment(tmp_path, [3], [0])
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0], piano_fraction=.75)
     experiment.begin_run('hybrid')
     experiment.begin_step(1, torch.zeros(1, 1, 2, 4, 4), (1, 2, 2))
     experiment.score_sum, experiment.score_count = torch.zeros(8), 1
@@ -620,7 +620,7 @@ def test_phase_attention_mass_controls_variable_sparse_query_counts(tmp_path, sc
         tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
         _, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid', torch.tensor([6.0]))
         counts = [event['active_tokens'] for event in report['masks']]
-        assert [event['requested_attention_mass'] for event in report['masks']] == [0.75, 0.50, 0.25]
+        assert [event['requested_attention_mass'] for event in report['masks']] == [0.90, 0.90, 0.90]
         assert report['transformer_token_compute_fraction'] == (39 + 3 * counts[0] / 8 + 4 * counts[1] / 8 + 4 * counts[2] / 8) / 50
         for event in report['masks']:
             assert sum(event['selected_tokens_per_frame']) == event['active_tokens']
@@ -648,7 +648,8 @@ def test_inactive_latents_hold_and_only_advance_before_full_evaluations(tmp_path
     torch.manual_seed(3)
     context = SimpleNamespace()
     stage = TinyStage(ActualWanTinyModel(context), context)
-    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context)
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context,
+                                   piano_fractions=(.75, .50, .25))
     experiment.install(stage)
     try:
         tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
@@ -689,7 +690,8 @@ def test_deferred_updates_preserve_active_and_full_step_results(tmp_path, schedu
     torch.manual_seed(3)
     context = SimpleNamespace()
     stage = TinyStage(ActualWanTinyModel(context), context)
-    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context)
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context,
+                                   piano_fractions=(.75, .50, .25))
     experiment.install(stage)
     try:
         tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')

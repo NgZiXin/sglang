@@ -26,7 +26,7 @@ python3 -u "$REPO_DIR/slurm/week15/experiment7/wan_chai_hsa.py" \
   --flow-shift 8 \
   --guidance-scale 6 \
   --seed 42 \
-  --piano-fractions 0.75 0.50 0.25 \
+  --piano-fractions 0.90 0.90 0.90 \
   --mask-layers 5,10,15,20,25,30 \
   --mask-spatial-radius 0 \
   --mask-temporal-radius 0 \

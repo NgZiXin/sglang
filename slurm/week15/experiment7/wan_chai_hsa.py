@@ -20,7 +20,7 @@ def parse_args(argv=None):
     parser.add_argument('--flow-shift', type=float, default=8.0)
     parser.add_argument('--guidance-scale', type=float, default=6.0)
     parser.add_argument('--negative-prompt', default=None)
-    parser.add_argument('--piano-fractions', type=float, nargs=3, default=[0.75, 0.50, 0.25],
+    parser.add_argument('--piano-fractions', type=float, nargs=3, default=[0.90, 0.90, 0.90],
                         metavar=('PHASE1', 'PHASE2', 'PHASE3'),
                         help='Cumulative spatial-attention mass per latent frame for steps 3-5, 7-10, and 12-15')
     parser.add_argument('--piano-fraction', type=float, default=None,
