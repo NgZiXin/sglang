@@ -235,7 +235,7 @@ class MultirateUniPC:
 class ChaiHSAExperiment:
     def __init__(self, output_dir, piano_positions, mask_layers, piano_fraction=None,
                  spatial_radius=0, temporal_radius=0, score_chunk=256, head_stride=2,
-                 context_getter=None, piano_fractions=(0.75, 0.75, 0.75)):
+                 context_getter=None, piano_fractions=(0.90, 0.70, 0.50)):
         self.output_dir = Path(output_dir)
         self.piano_positions = piano_positions
         self.mask_layers = set(mask_layers)

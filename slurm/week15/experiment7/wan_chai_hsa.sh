@@ -9,7 +9,7 @@
 
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
-export OUTPUT_DIR="${OUTPUT_DIR:-$SCRATCH/sglang/outputs/week15/experiment7/75_attention_mass/${SLURM_JOB_ID:-manual}}"
+export OUTPUT_DIR="${OUTPUT_DIR:-$SCRATCH/sglang/outputs/week15/experiment7/90_70_50_attention_mass/${SLURM_JOB_ID:-manual}}"
 setup_sglang_env
 
 # One fixed prompt pair: "A person is playing harp" -> "A person is playing piano".
@@ -26,7 +26,7 @@ python3 -u "$REPO_DIR/slurm/week15/experiment7/wan_chai_hsa.py" \
   --flow-shift 8 \
   --guidance-scale 6 \
   --seed 42 \
-  --piano-fractions 0.75 0.75 0.75 \
+  --piano-fractions 0.90 0.70 0.50 \
   --mask-layers 5,10,15,20,25,30 \
   --mask-spatial-radius 0 \
   --mask-temporal-radius 0 \
