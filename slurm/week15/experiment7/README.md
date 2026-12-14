@@ -74,9 +74,9 @@ refresh steps.
 
 | Mask refreshed at | Partial evaluations using the mask | Retained attention mass per frame |
 | --- | --- | --- |
-| 2 | 3-5 | At least 90% |
-| 6 | 7-10 | At least 90% |
-| 11 | 12-15 | At least 90% |
+| 2 | 3-5 | At least 75% |
+| 6 | 7-10 | At least 75% |
+| 11 | 12-15 | At least 75% |
 
 Both spatial and temporal dilation radii default to zero, so each selected
 token remains one token without adding neighboring patches or frames. A frame
