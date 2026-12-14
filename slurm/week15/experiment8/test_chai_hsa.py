@@ -18,8 +18,9 @@ from torch.nn import functional as F
 import chai_hsa_runtime as runtime
 from chai_hsa_runtime import (
     ChaiHSAExperiment, FULL_STEPS, INJECT_STEPS, MASK_STEPS, MultirateUniPC,
-    piano_attention_scores, piano_token_positions, latent_mask, predict_coarse_endpoint,
-    schedule_subset, select_piano_mask,
+    car_attention_scores, car_token_positions, latent_mask, predict_coarse_endpoint,
+    normalized_spatial_attention,
+    schedule_subset, select_car_mask,
 )
 from wan_chai_hsa import experiment_plan, parse_args
 
@@ -71,22 +72,20 @@ def field(x, step):
 
 def test_schedule_and_cli():
     plan = experiment_plan(parse_args(['--output-dir', 'unused']))
-    assert plan['prompt_a'] == 'A person is playing harp'
-    assert plan['prompt_b'] == 'A person is playing piano'
-    assert plan['mask_entity'] == 'piano'
+    assert plan['prompt_a'] == 'a bicycle'
+    assert plan['prompt_b'] == 'a bicycle and a car'
+    assert plan['mask_entity'] == 'car'
     assert plan['inactive_latents'] == 'held_at_full_anchor_then_UniP_jump_before_next_full_evaluation'
     assert len(FULL_STEPS) == 39
     assert plan['partial_steps'] == [3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15]
-    assert plan['injection_steps'] == [2, 6, 11, 16]
-    assert plan['partial_attention_kv'] == 'fresh_active_and_cached_inactive_target_full_sequence'
-    assert plan['inactive_kv'] == 'last_completed_full_target_step_at_every_layer_including_first'
-    assert plan['first_block_partial_source_injection'] is False
-    assert plan['target_kv_cache_origin'] == 'target_projections_before_source_replacement'
+    assert plan['injection_steps'] == list(range(2, 17))
     assert plan['mask_refresh_steps'] == [2, 6, 11]
-    assert plan['piano_fractions_before_dilation'] == [0.75, 0.50, 0.25]
-    assert [phase['fraction'] for phase in plan['mask_phases']] == [0.75, 0.50, 0.25]
-    uniform = experiment_plan(parse_args(['--output-dir', 'unused', '--piano-fraction', '0.4']))
-    assert uniform['piano_fractions_before_dilation'] == [0.4, 0.4, 0.4]
+    assert plan['mask_policy'] == 'per_frame_cumulative_attention_mass'
+    assert plan['mask_normalization'] == 'spatial_patches_within_each_latent_frame'
+    assert plan['car_attention_mass_fractions'] == [0.90, 0.90, 0.90]
+    assert [phase['attention_mass'] for phase in plan['mask_phases']] == [0.90, 0.90, 0.90]
+    uniform = experiment_plan(parse_args(['--output-dir', 'unused', '--car-fraction', '0.4']))
+    assert uniform['car_attention_mass_fractions'] == [0.4, 0.4, 0.4]
     assert all(s in FULL_STEPS for s in MASK_STEPS)
     with pytest.raises(SystemExit):
         parse_args(['--output-dir', 'unused', '--steps-b', '10'])
@@ -200,32 +199,89 @@ def test_attention_scores_use_all_text_keys_and_support_split_words():
     k = torch.randn(1, 7, 4, 6)
     expected = ((q.transpose(1, 2) @ k.transpose(1, 2).transpose(-1, -2)) / 6**0.5)
     expected = expected.softmax(-1)[..., [2, 3]].sum(-1).mean(1).squeeze(0)
-    actual = piano_attention_scores(q, k, [2, 3], chunk_size=3, head_stride=1)
+    actual = car_attention_scores(q, k, [2, 3], chunk_size=3, head_stride=1)
     torch.testing.assert_close(actual, expected)
     with torch.autocast('cpu', dtype=torch.bfloat16):
-        under_autocast = piano_attention_scores(q, k, [2, 3], chunk_size=3, head_stride=1)
+        under_autocast = car_attention_scores(q, k, [2, 3], chunk_size=3, head_stride=1)
     torch.testing.assert_close(under_autocast, expected)
-    assert not torch.all(actual == 1)  # Softmax over only the piano keys would fail.
+    assert not torch.all(actual == 1)  # Softmax over only the car keys would fail.
 
 
 def test_mask_covers_each_frame_and_patch_mapping():
     scores = torch.arange(32).float()
-    mask = select_piano_mask(scores, (2, 4, 4), 0.25, 0, 0)
-    assert mask.reshape(2, -1).sum(1).tolist() == [4, 4]
-    expanded = select_piano_mask(scores, (2, 4, 4), 0.25, 1, 1)
+    mask = select_car_mask(scores, (2, 4, 4), 0.25, 0, 0)
+    assert mask.reshape(2, -1).sum(1).tolist() == [3, 4]
+    expanded = select_car_mask(scores, (2, 4, 4), 0.25, 1, 1)
     assert bool((expanded | mask).eq(expanded).all())
     pixels = latent_mask(mask, (2, 4, 4), (1, 2, 2))
     assert pixels.shape == (1, 1, 2, 8, 8)
     assert pixels.sum() == mask.sum() * 4
 
 
+def test_attention_mass_selects_variable_counts_independently_per_frame():
+    scores = torch.tensor([[[8., 1., .5, .5]], [[1., 1., 1., 1.]]])
+    grid = (2, 1, 4)
+    normalized = normalized_spatial_attention(scores.reshape(-1), grid)
+    torch.testing.assert_close(normalized.sum((1, 2)), torch.ones(2, dtype=torch.float64))
+    torch.testing.assert_close(normalized[0, 0], torch.tensor([.8, .1, .05, .05], dtype=torch.float64))
+    mask = select_car_mask(scores.reshape(-1), grid, .75).reshape(grid)
+    assert mask.tolist() == [[[True, False, False, False]], [[True, True, True, False]]]
+    # Changing a frame's overall attention strength must not change its mask
+    # or make it compete against another frame's spatial patches.
+    scaled = scores * torch.tensor([1000., .0001]).reshape(2, 1, 1)
+    assert torch.equal(select_car_mask(scaled.reshape(-1), grid, .75).reshape(grid), mask)
+
+
+@pytest.mark.parametrize('fraction,count', [(.65, 2), (.7, 2), (.75, 3)])
+def test_attention_mass_includes_the_threshold_crossing_patch(fraction, count):
+    scores = torch.tensor([4., 3., 2., 1.])
+    mask = select_car_mask(scores, (1, 1, 4), fraction)
+    assert mask.tolist() == [i < count for i in range(4)]
+    assert scores[mask].sum() >= scores.sum() * fraction
+    assert scores[:count - 1].sum() < scores.sum() * fraction
+
+
+def test_zero_attention_frame_uses_uniform_fallback():
+    scores = torch.zeros(4)
+    normalized = normalized_spatial_attention(scores, (1, 1, 4))
+    torch.testing.assert_close(normalized, torch.full((1, 1, 4), .25, dtype=torch.float64))
+    assert select_car_mask(scores, (1, 1, 4), .5).tolist() == [True, True, False, False]
+
+
+def test_full_attention_mass_retains_positive_support_only():
+    scores = torch.tensor([0., 2., 3., 0.])
+    assert select_car_mask(scores, (1, 1, 4), 1).tolist() == [False, True, True, False]
+
+
+@pytest.mark.parametrize('bad_score', [-1., float('nan'), float('inf')])
+def test_attention_mass_rejects_invalid_weights(bad_score):
+    with pytest.raises(ValueError, match='Invalid cross-attention'):
+        select_car_mask(torch.tensor([1., bad_score]), (1, 1, 2), .75)
+
+
+def test_zero_attention_fallback_and_normalized_maps_are_audited(tmp_path):
+    import numpy as np
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0], car_fraction=.75)
+    experiment.begin_run('hybrid')
+    experiment.begin_step(1, torch.zeros(1, 1, 2, 4, 4), (1, 2, 2))
+    experiment.score_sum, experiment.score_count = torch.zeros(8), 1
+    experiment.finish_mask(torch.device('cpu'))
+    event = experiment.mask_events[0]
+    assert event['zero_attention_frames'] == [0, 1]
+    assert event['selected_tokens_per_frame'] == [3, 3]
+    assert event['retained_attention_mass_per_frame'] == [.75, .75]
+    with np.load(tmp_path / 'masks' / 'step_02.npz') as data:
+        assert data['normalized_spatial_attention'].shape == (2, 2, 2)
+        assert np.all(data['normalized_spatial_attention'] == .25)
+
+
 def test_token_positions_include_special_tokens_and_multiple_subtokens():
     class Tokenizer:
         def __call__(self, text, **kwargs):
-            return {'input_ids': [91, 92] if text == 'piano' else [0, 7, 8, 91, 92, 1]}
+            return {'input_ids': [91, 92] if text == 'car' else [0, 7, 8, 91, 92, 1]}
         def convert_ids_to_tokens(self, ids):
             return list(map(str, ids))
-    assert piano_token_positions(Tokenizer(), 'A person is playing piano')[0] == [3, 4]
+    assert car_token_positions(Tokenizer(), 'a bicycle and a car')[0] == [3, 4]
 
 
 class TupleLinear(nn.Linear):
@@ -453,7 +509,7 @@ def test_actual_wan_forward_hooks_match_dense_when_mask_is_full(tmp_path, schedu
     model = ActualWanTinyModel(context) if actual_model_forward else TinyModel()
     stage = TinyStage(model, context)
     original = stage._run_denoising_step
-    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], piano_fraction=1,
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], car_fraction=1,
                                    spatial_radius=0, temporal_radius=0,
                                    context_getter=lambda: context)
     experiment.install(stage)
@@ -463,94 +519,57 @@ def test_actual_wan_forward_hooks_match_dense_when_mask_is_full(tmp_path, schedu
         assert stage.last_guidance is guidance
         dense, control = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'dense')
         torch.testing.assert_close(hybrid, dense, rtol=2e-6, atol=2e-6)
-        assert source['counts']['source_captures'] == 8
-        assert report['counts']['source_injections'] == control['counts']['source_injections'] == 8
+        assert source['counts']['source_captures'] == 30
+        assert report['counts']['source_injections'] == control['counts']['source_injections'] == 30
     finally:
         experiment.close()
     assert stage._run_denoising_step == original
 
 
 @pytest.mark.parametrize('actual_model_forward', [False, True], ids=['positional_blocks', 'actual_wan_model_forward'])
-def test_actual_wan_forward_uses_full_target_kv_on_partial_steps(tmp_path, scheduler_class, actual_model_forward):
+def test_actual_wan_forward_skips_inactive_tokens_and_uses_last_full_kv(tmp_path, scheduler_class, actual_model_forward):
     torch.manual_seed(3)
     context = SimpleNamespace()
     model = ActualWanTinyModel(context) if actual_model_forward else TinyModel()
     stage = TinyStage(model, context)
-    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], piano_fraction=0.25,
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], car_fraction=0.25,
                                    spatial_radius=0, temporal_radius=0,
                                    context_getter=lambda: context)
     experiment.install(stage)
-    observed = []
-    observers = []
-    for index, block in enumerate(stage.transformer.blocks):
-        def observe(module, args, layer=index):
-            observed.append((experiment.step, layer, args[0].shape[1], args[1].shape[1], args[2].shape[1]))
-        observers.append(block.attn1.register_forward_pre_hook(observe))
     try:
         tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
-        observed.clear()
         _, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid')
         assert report['transformer_token_compute_fraction'] == (39 + 11 * 0.25) / 50
-        events = [e for e in report['attention'] if e['context'] == 'fresh_piano_and_cached_target']
-        assert len(events) == 11 * 2 * 3  # Partial steps, CFG branches, all layers.
+        events = [e for e in report['attention'] if e['context'] == 'fresh_car_and_cached_target']
+        assert len(events) == 11 * 2 * 2  # Partial steps, CFG branches, deeper layers.
         for event in events:
             assert event['queries'] == 2 and event['context_tokens'] == 8
             assert event['cache_step'] == (2 if event['step'] <= 5 else 6 if event['step'] <= 10 else 11)
-            assert event['cache_origin'] == 'target_projections'
-        for step, layer, queries, keys, values in observed:
-            expected = 8 if step in FULL_STEPS else 2
-            assert queries == expected and keys == values == 8
-        assert len(observed) == 50 * 2 * 3
-        assert report['target_cache_bytes'] > 0 and len(experiment.target_kv) == 6
-        assert report['counts']['target_full_kv_refreshes'] == 39 * 2 * 3
-        assert report['counts']['partial_kv_uses'] == 11 * 2 * 3
-        assert report['counts']['source_injections'] == 8
-        assert all(event['step'] in [2, 6, 11, 16] for event in report['attention']
-                   if event['context'] == 'matching_noise_source')
         assert len(list((tmp_path / 'masks').glob('*.npz'))) == 3
         assert [e['active_tokens'] for e in report['masks']] == [2, 2, 2]
     finally:
-        for observer in observers:
-            observer.remove()
         experiment.close()
 
 
-@pytest.mark.parametrize('index', [0, 1, 2])
-@pytest.mark.parametrize('negative', [False, True])
-def test_partial_attention_uses_target_cache_captured_before_source_replacement(tmp_path, index, negative):
-    context = SimpleNamespace(forward_batch=SimpleNamespace(is_cfg_negative=negative))
+def test_inactive_kv_is_unchanged_while_active_entries_refresh(tmp_path):
+    context = SimpleNamespace(forward_batch=SimpleNamespace(is_cfg_negative=False))
     experiment = ChaiHSAExperiment(tmp_path, [0], [1], context_getter=lambda: context)
     experiment.begin_run('hybrid')
     experiment.step, experiment.partial, experiment.num_tokens = 1, False, 4
     q, k, v = (torch.randn(1, 4, 2, 4) for _ in range(3))
-    poison_k, poison_v = torch.full((1, 4, 2, 4), 999.0), torch.full((1, 4, 2, 4), -999.0)
-    experiment.source_kv[(1, negative)] = (poison_k, poison_v)
-    experiment.source_kv[(2, negative)] = (poison_k, poison_v)
-    hook = experiment.self_attention_hook(index)
+    hook = experiment.self_attention_hook(1)
+    hook(None, (q, k, v))
     old_k, old_v = k.clone(), v.clone()
-    full_result = hook(None, (q, k, v))
-    if index == 0:
-        assert full_result[1] is poison_k and full_result[2] is poison_v
-    else:
-        assert full_result is None
-    cached_k, cached_v, cached_step = experiment.target_kv[(index, negative)]
-    torch.testing.assert_close(cached_k, old_k, rtol=0, atol=0)
-    torch.testing.assert_close(cached_v, old_v, rtol=0, atol=0)
-    assert cached_step == 1
-
     experiment.step, experiment.partial = 2, True
     experiment.active_indices = torch.tensor([1, 3])
-    fresh_k, fresh_v = torch.randn(1, 2, 2, 4), torch.randn(1, 2, 2, 4)
+    fresh_k, fresh_v = torch.ones(1, 2, 2, 4), torch.ones(1, 2, 2, 4) * 2
     _, actual_k, actual_v = hook(None, (q[:, :2], fresh_k, fresh_v))
-    assert actual_k.shape[1] == actual_v.shape[1] == 4
     torch.testing.assert_close(actual_k[:, [0, 2]], old_k[:, [0, 2]], rtol=0, atol=0)
     torch.testing.assert_close(actual_v[:, [0, 2]], old_v[:, [0, 2]], rtol=0, atol=0)
     torch.testing.assert_close(actual_k[:, [1, 3]], fresh_k, rtol=0, atol=0)
     torch.testing.assert_close(actual_v[:, [1, 3]], fresh_v, rtol=0, atol=0)
-    event = experiment.attention_events[-1]
-    assert event['context'] == 'fresh_piano_and_cached_target' and event['cache_step'] == 2
-    assert event['queries'] == 2 and event['context_tokens'] == 4
-    context.forward_batch.is_cfg_negative = not negative
+    # A negative branch cannot silently consume the positive cache.
+    context.forward_batch.is_cfg_negative = True
     with pytest.raises(RuntimeError, match='no target full-step'):
         hook(None, (q[:, :2], fresh_k, fresh_v))
 
@@ -591,7 +610,7 @@ def test_partial_hook_argument_binding_and_original_rope_positions(tmp_path, cal
         torch.testing.assert_close(bound['rope_cos_sin_cache'], cache[selected])
 
 
-def test_phase_fractions_control_actual_sparse_query_counts(tmp_path, scheduler_class):
+def test_phase_attention_mass_controls_variable_sparse_query_counts(tmp_path, scheduler_class):
     torch.manual_seed(3)
     context = SimpleNamespace()
     stage = TinyStage(ActualWanTinyModel(context), context)
@@ -600,12 +619,25 @@ def test_phase_fractions_control_actual_sparse_query_counts(tmp_path, scheduler_
     try:
         tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
         _, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid', torch.tensor([6.0]))
-        assert [event['active_tokens'] for event in report['masks']] == [6, 4, 2]
-        assert [event['requested_fraction_before_dilation'] for event in report['masks']] == [0.75, 0.50, 0.25]
-        assert report['transformer_token_compute_fraction'] == (39 + 3 * .75 + 4 * .50 + 4 * .25) / 50
+        counts = [event['active_tokens'] for event in report['masks']]
+        assert [event['requested_attention_mass'] for event in report['masks']] == [0.90, 0.90, 0.90]
+        assert report['transformer_token_compute_fraction'] == (39 + 3 * counts[0] / 8 + 4 * counts[1] / 8 + 4 * counts[2] / 8) / 50
+        for event in report['masks']:
+            assert sum(event['selected_tokens_per_frame']) == event['active_tokens']
+            assert len(event['retained_attention_mass_per_frame']) == 2
+            assert min(event['retained_attention_mass_per_frame']) >= event['requested_attention_mass'] - 1e-12
+            import numpy as np
+            with np.load(tmp_path / 'masks' / f'step_{event["step"]:02d}.npz') as data:
+                scores = torch.from_numpy(data['scores'].copy()).double().reshape(2, -1)
+                mask = torch.from_numpy(data['mask'].copy()).reshape(2, -1)
+                mass = (scores * mask).sum(1) / scores.sum(1)
+                torch.testing.assert_close(mass, torch.tensor(event['retained_attention_mass_per_frame']), rtol=1e-6, atol=1e-6, check_dtype=False)
+                smallest = scores.masked_fill(~mask, float('inf')).min(1).values
+                without_last = ((scores * mask).sum(1) - smallest) / scores.sum(1)
+                assert bool((without_last < event['requested_attention_mass'] + 1e-12).all())
         for event in report['attention']:
-            if event['context'] == 'fresh_piano_and_cached_target':
-                expected = 6 if event['step'] <= 5 else 4 if event['step'] <= 10 else 2
+            if event['context'] == 'fresh_car_and_cached_target':
+                expected = counts[0] if event['step'] <= 5 else counts[1] if event['step'] <= 10 else counts[2]
                 assert event['queries'] == expected
                 assert event['context_tokens'] == 8
     finally:
@@ -616,7 +648,8 @@ def test_inactive_latents_hold_and_only_advance_before_full_evaluations(tmp_path
     torch.manual_seed(3)
     context = SimpleNamespace()
     stage = TinyStage(ActualWanTinyModel(context), context)
-    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context)
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context,
+                                   car_fractions=(.75, .50, .25))
     experiment.install(stage)
     try:
         tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
@@ -657,7 +690,8 @@ def test_deferred_updates_preserve_active_and_full_step_results(tmp_path, schedu
     torch.manual_seed(3)
     context = SimpleNamespace()
     stage = TinyStage(ActualWanTinyModel(context), context)
-    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context)
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context,
+                                   car_fractions=(.75, .50, .25))
     experiment.install(stage)
     try:
         tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')

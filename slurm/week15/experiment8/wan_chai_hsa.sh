@@ -1,21 +1,21 @@
 #!/bin/bash
-#SBATCH --job-name=wan-chai-piano-full-context
+#SBATCH --job-name=wan-chai-car-mass
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:h100-96:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
 #SBATCH --time=2:00:00
-#SBATCH --output=wan-chai-piano-full-context-%j.out
+#SBATCH --output=wan-chai-car-mass-%j.out
 
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
-export OUTPUT_DIR="${OUTPUT_DIR:-$SCRATCH/sglang/outputs/week15/experiment6/${SLURM_JOB_ID:-manual}}"
+export OUTPUT_DIR="${OUTPUT_DIR:-$SCRATCH/sglang/outputs/week15/experiment8/${SLURM_JOB_ID:-manual}}"
 setup_sglang_env
 
-# One fixed prompt pair: "A person is playing harp" -> "A person is playing piano".
+# One fixed prompt pair: "a bicycle" -> "a bicycle and a car".
 # Source and target both use 50 steps. Add --dense-control for a matched dense B.
-# Partial piano queries attend all target K/V; block 1 has no source injection.
-python3 -u "$REPO_DIR/slurm/week15/experiment6/wan_chai_hsa.py" \
+# Fractions retain cumulative spatial attention mass, not fixed token counts.
+python3 -u "$REPO_DIR/slurm/week15/experiment8/wan_chai_hsa.py" \
   --model-path "Wan-AI/Wan2.1-T2V-1.3B-Diffusers" \
   --steps-a 50 \
   --steps-b 50 \
@@ -26,7 +26,7 @@ python3 -u "$REPO_DIR/slurm/week15/experiment6/wan_chai_hsa.py" \
   --flow-shift 8 \
   --guidance-scale 6 \
   --seed 42 \
-  --piano-fractions 0.75 0.50 0.25 \
+  --car-fractions 0.90 0.90 0.90 \
   --mask-layers 5,10,15,20,25,30 \
   --mask-spatial-radius 0 \
   --mask-temporal-radius 0 \

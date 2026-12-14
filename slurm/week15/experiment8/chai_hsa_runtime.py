@@ -20,10 +20,10 @@ import torch.nn.functional as F
 NUM_STEPS = 50
 FULL_STEPS = (0, 1, 5, 10, *range(15, NUM_STEPS))
 MASK_STEPS = (1, 5, 10)
-INJECT_STEPS = tuple(step for step in range(1, 16) if step in FULL_STEPS)
+INJECT_STEPS = tuple(range(1, 16))
 
 
-def piano_token_positions(tokenizer, prompt):
+def car_token_positions(tokenizer, prompt):
     """Resolve the actual T5 positions, including special-token offsets."""
     encoded = tokenizer(prompt, add_special_tokens=True, truncation=True, max_length=512)
     ids = encoded["input_ids"]
@@ -31,7 +31,7 @@ def piano_token_positions(tokenizer, prompt):
         ids = ids.tolist()
     if ids and isinstance(ids[0], list):
         ids = ids[0]
-    phrase = tokenizer("piano", add_special_tokens=False)["input_ids"]
+    phrase = tokenizer("car", add_special_tokens=False)["input_ids"]
     if hasattr(phrase, "tolist"):
         phrase = phrase.tolist()
     if phrase and isinstance(phrase[0], list):
@@ -39,14 +39,14 @@ def piano_token_positions(tokenizer, prompt):
     matches = [i for i in range(len(ids) - len(phrase) + 1)
                if ids[i:i + len(phrase)] == phrase]
     if not phrase or len(matches) != 1:
-        raise ValueError(f"Expected exactly one tokenized 'piano' in {prompt!r}; matches={matches}")
+        raise ValueError(f"Expected exactly one tokenized 'car' in {prompt!r}; matches={matches}")
     positions = list(range(matches[0], matches[0] + len(phrase)))
     return positions, tokenizer.convert_ids_to_tokens(ids)
 
 
 @torch.no_grad()
-def piano_attention_scores(q, k, positions, chunk_size=256, head_stride=2):
-    """Mean P(piano | video query), with the actual full text softmax denominator.
+def car_attention_scores(q, k, positions, chunk_size=256, head_stride=2):
+    """Mean P(car | video query), with the actual full text softmax denominator.
 
     Chunking avoids materializing [heads, all video tokens, all text tokens].
     q/k have already received Wan's Q/K normalization in cross-attention.
@@ -65,17 +65,37 @@ def piano_attention_scores(q, k, positions, chunk_size=256, head_stride=2):
     return torch.cat(scores)
 
 
-def select_piano_mask(scores, grid, fraction, spatial_radius=0, temporal_radius=0):
-    """Select a per-latent-frame top fraction, then expand the candidate region."""
-    if not 0 < fraction <= 1 or min(spatial_radius, temporal_radius) < 0:
-        raise ValueError("Invalid mask coverage or dilation radius")
-    if scores.numel() != math.prod(grid) or not torch.isfinite(scores).all():
+def _car_frame_weights(scores, grid):
+    """Nonnegative spatial weights, with an explicit uniform zero-frame fallback."""
+    if (len(grid) != 3 or min(grid) < 1 or scores.numel() != math.prod(grid)
+            or not torch.isfinite(scores).all() or bool((scores < 0).any())):
         raise ValueError("Invalid cross-attention scores")
     frames, height, width = grid
-    flat = scores.reshape(frames, height * width)
-    count = max(1, math.ceil(height * width * fraction))
-    indices = flat.topk(count, dim=1, sorted=False).indices
-    mask = torch.zeros_like(flat, dtype=torch.bool).scatter_(1, indices, True)
+    flat = scores.reshape(frames, height * width).double()
+    return torch.where(flat.sum(dim=1, keepdim=True) > 0, flat, torch.ones_like(flat))
+
+
+def normalized_spatial_attention(scores, grid):
+    """Normalize car scores over spatial patches independently in each frame."""
+    weights = _car_frame_weights(scores, grid)
+    return (weights / weights.sum(dim=1, keepdim=True)).reshape(grid)
+
+
+def select_car_mask(scores, grid, fraction, spatial_radius=0, temporal_radius=0):
+    """Smallest highest-score prefix reaching the requested mass in each frame."""
+    if not 0 < fraction <= 1 or min(spatial_radius, temporal_radius) < 0:
+        raise ValueError("Invalid attention-mass fraction or dilation radius")
+    weights = _car_frame_weights(scores, grid)
+    values, indices = weights.sort(dim=1, descending=True, stable=True)
+    # Equivalent to cumsum(weights / sum(weights)) >= fraction. Comparing in
+    # raw-weight units avoids an extra normalization-roundoff boundary error.
+    cumulative = values.cumsum(dim=1)
+    preceding = torch.cat((torch.zeros_like(cumulative[:, :1]), cumulative[:, :-1]), dim=1)
+    keep = preceding < fraction * weights.sum(dim=1, keepdim=True)
+    if fraction == 1:
+        keep = values > 0  # Retain every positive weight, including tiny tails.
+    mask = torch.zeros_like(weights, dtype=torch.bool).scatter_(1, indices, keep)
+    frames, height, width = grid
     mask = mask.reshape(1, 1, frames, height, width).float()
     if spatial_radius or temporal_radius:
         mask = F.max_pool3d(
@@ -133,7 +153,7 @@ def predict_coarse_endpoint(scheduler, anchor):
 
 
 class MultirateUniPC:
-    """Fine piano history, coarse history, and deferred inactive-latent updates.
+    """Fine car history, coarse history, and deferred inactive-latent updates.
 
     Fine history values for inactive coordinates are never consumed. Whenever
     the active mask expands, restart the fine solver at the current full step
@@ -164,7 +184,7 @@ class MultirateUniPC:
         old_mask = self.mask
         full = step in self.full_steps
         if not full and not torch.equal(next_mask, old_mask):
-            raise RuntimeError("The piano mask must remain frozen between full evaluations")
+            raise RuntimeError("The car mask must remain frozen between full evaluations")
 
         fine_next = self.fine.step(
             prediction, self.template.timesteps[step], sample, return_dict=False,
@@ -187,7 +207,7 @@ class MultirateUniPC:
                 restarted = True
             self.mask = next_mask.clone()
 
-        # Partial forwards consume active-token latents and full-context K/V.
+        # Partial forwards only consume active-token latents and cached K/V.
         # Keep inactive coordinates at the corrected full anchor until the next
         # input is a genuine full evaluation (or the terminal clean latent).
         endpoint_due = step + 1 in self.full_steps or step + 1 == self.num_steps
@@ -213,17 +233,17 @@ class MultirateUniPC:
 
 
 class ChaiHSAExperiment:
-    def __init__(self, output_dir, piano_positions, mask_layers, piano_fraction=None,
+    def __init__(self, output_dir, car_positions, mask_layers, car_fraction=None,
                  spatial_radius=0, temporal_radius=0, score_chunk=256, head_stride=2,
-                 context_getter=None, piano_fractions=(0.75, 0.50, 0.25)):
+                 context_getter=None, car_fractions=(0.90, 0.90, 0.90)):
         self.output_dir = Path(output_dir)
-        self.piano_positions = piano_positions
+        self.car_positions = car_positions
         self.mask_layers = set(mask_layers)
-        self.piano_fractions = ((piano_fraction,) * len(MASK_STEPS) if piano_fraction is not None
-                              else tuple(piano_fractions))
-        if (len(self.piano_fractions) != len(MASK_STEPS)
-                or not all(0 < fraction <= 1 for fraction in self.piano_fractions)):
-            raise ValueError("Provide three phase fractions in (0, 1]")
+        self.car_fractions = ((car_fraction,) * len(MASK_STEPS) if car_fraction is not None
+                              else tuple(car_fractions))
+        if (len(self.car_fractions) != len(MASK_STEPS)
+                or not all(0 < fraction <= 1 for fraction in self.car_fractions)):
+            raise ValueError("Provide three phase attention-mass fractions in (0, 1]")
         self.spatial_radius = spatial_radius
         self.temporal_radius = temporal_radius
         self.score_chunk = score_chunk
@@ -273,7 +293,7 @@ class ChaiHSAExperiment:
         self.partial = self.mode == "hybrid" and step not in FULL_STEPS
         if self.partial:
             if self.token_mask is None:
-                raise RuntimeError("A partial step has no piano mask")
+                raise RuntimeError("A partial step has no car mask")
             self.active_indices = self.token_mask.nonzero(as_tuple=True)[0]
         else:
             self.active_indices = None
@@ -284,22 +304,31 @@ class ChaiHSAExperiment:
             if self.score_count != len(self.mask_layers):
                 raise RuntimeError(f"Expected {len(self.mask_layers)} attention probes, got {self.score_count}")
             scores = self.score_sum / self.score_count
-            fraction = self.piano_fractions[MASK_STEPS.index(self.step)]
-            self.token_mask = select_piano_mask(
+            fraction = self.car_fractions[MASK_STEPS.index(self.step)]
+            self.token_mask = select_car_mask(
                 scores, self.grid, fraction, self.spatial_radius, self.temporal_radius,
             )
+            spatial_mass = normalized_spatial_attention(scores, self.grid)
+            frame_masks = self.token_mask.reshape(self.grid)
+            retained_mass = (spatial_mass * frame_masks).flatten(1).sum(dim=1)
+            tokens_per_frame = frame_masks.flatten(1).sum(dim=1)
+            zero_frames = (scores.reshape(self.grid[0], -1).sum(dim=1) == 0).nonzero(as_tuple=True)[0]
             import numpy as np
             directory = self.output_dir / "masks"
             directory.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(
                 directory / f"step_{self.step + 1:02d}.npz",
                 scores=scores.reshape(self.grid).detach().float().cpu().numpy(),
+                normalized_spatial_attention=spatial_mass.detach().float().cpu().numpy(),
                 mask=self.token_mask.reshape(self.grid).cpu().numpy(),
             )
             self.mask_events.append(dict(
                 step=self.step + 1, active_tokens=int(self.token_mask.sum()),
                 total_tokens=self.num_tokens, active_fraction=float(self.token_mask.float().mean()),
-                requested_fraction_before_dilation=fraction,
+                requested_attention_mass=fraction,
+                selected_tokens_per_frame=tokens_per_frame.cpu().tolist(),
+                retained_attention_mass_per_frame=retained_mass.cpu().tolist(),
+                zero_attention_frames=zero_frames.cpu().tolist(),
                 layers=[i + 1 for i in sorted(self.mask_layers)],
             ))
         elif self.token_mask is None or self.step >= 15:
@@ -380,30 +409,6 @@ class ChaiHSAExperiment:
                     self.source_kv[(self.step, negative)] = (k.detach().clone(), v.detach().clone())
                     self.counts["source_captures"] += 1
                 return None
-            if self.mode == "hybrid":
-                cache_key = (index, negative)
-                if not self.partial:
-                    # Save the TARGET projections before any first-block source
-                    # replacement. Later partial steps must not inherit source
-                    # K/V through the first-block inactive-token cache.
-                    self.target_kv[cache_key] = (k.detach().clone(), v.detach().clone(), self.step)
-                    self.counts["target_full_kv_refreshes"] += 1
-                else:
-                    if k.shape[1] != expected or v.shape[1] != expected:
-                        raise RuntimeError("Partial projections must contain only active tokens")
-                    if cache_key not in self.target_kv:
-                        raise RuntimeError("A partial step has no target full-step K/V cache")
-                    full_k, full_v, full_step = self.target_kv[cache_key]
-                    full_k.index_copy_(1, self.active_indices, k)
-                    full_v.index_copy_(1, self.active_indices, v)
-                    self.counts["partial_kv_uses"] += 1
-                    self.attention_events.append(dict(
-                        step=self.step + 1, layer=index + 1, negative=negative,
-                        queries=q.shape[1], context_tokens=full_k.shape[1],
-                        context="fresh_piano_and_cached_target", cache_step=full_step + 1,
-                        cache_origin="target_projections",
-                    ))
-                    return q, full_k, full_v
             if index == 0 and self.step in INJECT_STEPS:
                 saved = self.source_kv.get((self.step, negative))
                 if saved is None:
@@ -418,7 +423,25 @@ class ChaiHSAExperiment:
                     context="matching_noise_source", cache_step=self.step + 1,
                 ))
                 return q, saved[0], saved[1]
-            return None
+            if self.mode != "hybrid" or index == 0:
+                return None
+            cache_key = (index, negative)
+            if not self.partial:
+                self.target_kv[cache_key] = (k.detach().clone(), v.detach().clone(), self.step)
+                self.counts["target_full_kv_refreshes"] += 1
+                return None
+            if cache_key not in self.target_kv:
+                raise RuntimeError("A partial step has no target full-step K/V cache")
+            full_k, full_v, full_step = self.target_kv[cache_key]
+            full_k.index_copy_(1, self.active_indices, k)
+            full_v.index_copy_(1, self.active_indices, v)
+            self.counts["partial_kv_uses"] += 1
+            self.attention_events.append(dict(
+                step=self.step + 1, layer=index + 1, negative=negative,
+                queries=q.shape[1], context_tokens=self.num_tokens,
+                context="fresh_car_and_cached_target", cache_step=full_step + 1,
+            ))
+            return q, full_k, full_v
         return hook
 
     def cross_attention_hook(self, index):
@@ -427,8 +450,8 @@ class ChaiHSAExperiment:
                     or bool(self.context().forward_batch.is_cfg_negative)):
                 return None
             q, k, _ = args
-            scores = piano_attention_scores(
-                q, k, self.piano_positions, self.score_chunk, self.head_stride,
+            scores = car_attention_scores(
+                q, k, self.car_positions, self.score_chunk, self.head_stride,
             )
             self.score_sum = scores if self.score_sum is None else self.score_sum + scores
             self.score_count += 1
@@ -495,29 +518,23 @@ class ChaiHSAExperiment:
             raise RuntimeError("Not every expected step/CFG branch/block was executed exactly once")
         if len(self.source_kv) != 2 * len(INJECT_STEPS):
             raise RuntimeError("Source cache is incomplete")
-        if self.mode == "source" and self.counts["source_captures"] != 2 * len(INJECT_STEPS):
+        if self.mode == "source" and self.counts["source_captures"] != 30:
             raise RuntimeError("Incorrect source capture count")
-        if self.mode != "source" and self.counts["source_injections"] != 2 * len(INJECT_STEPS):
+        if self.mode != "source" and self.counts["source_injections"] != 30:
             raise RuntimeError("Incorrect target injection count")
         if self.mode == "hybrid":
             if [m["step"] for m in self.mask_events] != [2, 6, 11]:
                 raise RuntimeError("Mask refresh schedule was not followed")
             if self.solver.next_step != NUM_STEPS:
                 raise RuntimeError("Regional scheduler did not finish")
-            expected_partial_calls = 2 * (NUM_STEPS - len(FULL_STEPS)) * num_layers
-            if (self.counts["target_full_kv_refreshes"] != 2 * len(FULL_STEPS) * num_layers
-                    or self.counts["partial_kv_uses"] != expected_partial_calls
-                    or len(self.target_kv) != 2 * num_layers):
-                raise RuntimeError("Unexpected full-context target K/V cache counts")
+            if (self.counts["target_full_kv_refreshes"] != 2 * len(FULL_STEPS) * (num_layers - 1)
+                    or self.counts["partial_kv_uses"] != 2 * (NUM_STEPS - len(FULL_STEPS)) * (num_layers - 1)):
+                raise RuntimeError("Unexpected full/partial target K/V cache counts")
             for event in self.attention_events:
-                if event["context"] == "fresh_piano_and_cached_target":
+                if event["context"] == "fresh_car_and_cached_target":
                     expected_anchor = max(s for s in FULL_STEPS if s < event["step"] - 1) + 1
-                    if (event["step"] - 1 in FULL_STEPS or event["cache_step"] != expected_anchor
-                            or event["context_tokens"] != self.num_tokens
-                            or event["cache_origin"] != "target_projections"):
-                        raise RuntimeError("A partial attention call used the wrong target K/V context")
-                elif event["step"] - 1 not in FULL_STEPS:
-                    raise RuntimeError("Source K/V must not be inserted at a partial step")
+                    if event["cache_step"] != expected_anchor:
+                        raise RuntimeError("Inactive K/V did not come from the most recent full step")
         dense_work = 2 * NUM_STEPS * num_layers * self.num_tokens
         return dict(
             mode=self.mode, counts=dict(self.counts), masks=self.mask_events,

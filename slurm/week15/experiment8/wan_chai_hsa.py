@@ -1,4 +1,4 @@
-"""Run the harp -> piano CHAI/HSA experiment in one eager worker."""
+"""Run the bicycle -> bicycle and car CHAI/HSA experiment in one eager worker."""
 
 import argparse
 import csv
@@ -20,11 +20,11 @@ def parse_args(argv=None):
     parser.add_argument('--flow-shift', type=float, default=8.0)
     parser.add_argument('--guidance-scale', type=float, default=6.0)
     parser.add_argument('--negative-prompt', default=None)
-    parser.add_argument('--piano-fractions', type=float, nargs=3, default=[0.75, 0.50, 0.25],
+    parser.add_argument('--car-fractions', type=float, nargs=3, default=[0.90, 0.90, 0.90],
                         metavar=('PHASE1', 'PHASE2', 'PHASE3'),
-                        help='Top attention fractions per latent frame for steps 3-5, 7-10, and 12-15')
-    parser.add_argument('--piano-fraction', type=float, default=None,
-                        help='Optional uniform override of all three --piano-fractions')
+                        help='Cumulative spatial-attention mass per latent frame for steps 3-5, 7-10, and 12-15')
+    parser.add_argument('--car-fraction', type=float, default=None,
+                        help='Optional uniform attention-mass override of all three --car-fractions')
     parser.add_argument('--mask-layers', default='5,10,15,20,25,30',
                         help='One-based cross-attention layers to average')
     parser.add_argument('--mask-spatial-radius', type=int, default=0)
@@ -42,10 +42,10 @@ def parse_args(argv=None):
         parser.error('--mask-layers must be comma-separated one-based integers')
     if not args.mask_layers or min(args.mask_layers) < 0 or len(set(args.mask_layers)) != len(args.mask_layers):
         parser.error('--mask-layers must contain distinct positive integers')
-    if args.piano_fraction is not None:
-        args.piano_fractions = [args.piano_fraction] * 3
-    if not all(0 < fraction <= 1 for fraction in args.piano_fractions):
-        parser.error('Piano fractions must be in (0, 1]')
+    if args.car_fraction is not None:
+        args.car_fractions = [args.car_fraction] * 3
+    if not all(0 < fraction <= 1 for fraction in args.car_fractions):
+        parser.error('Piano attention-mass fractions must be in (0, 1]')
     if min(args.mask_spatial_radius, args.mask_temporal_radius) < 0:
         parser.error('Mask dilation radii must be nonnegative')
     if min(args.score_chunk, args.mask_head_stride, args.fps) < 1:
@@ -62,27 +62,25 @@ def parse_args(argv=None):
 def experiment_plan(args):
     full = [1, 2, 6, 11, *range(16, 51)]
     return dict(
-        model_path=args.model_path, prompt_a='A person is playing harp', prompt_b='A person is playing piano',
+        model_path=args.model_path, prompt_a='a bicycle', prompt_b='a bicycle and a car',
         source_steps=50, target_steps=50, full_steps=full,
         partial_steps=[s for s in range(1, 51) if s not in full],
-        injection_steps=[2, 6, 11, 16], injection_block=1,
-        injection_policy='matching_sigma_source_KV_on_full_steps_only_both_CFG_branches',
-        partial_attention_kv='fresh_active_and_cached_inactive_target_full_sequence',
-        first_block_partial_source_injection=False,
-        target_kv_cache_origin='target_projections_before_source_replacement',
+        injection_steps=list(range(2, 17)), injection_block=1,
+        injection_policy='matching_sigma_source_KV_both_CFG_branches',
         mask_refresh_steps=[2, 6, 11],
-        mask_policy=('per_frame_top_fraction' if args.mask_spatial_radius == args.mask_temporal_radius == 0
-                     else 'per_frame_top_fraction_then_3D_dilation'),
-        piano_fractions_before_dilation=args.piano_fractions,
-        mask_phases=[dict(mask_refresh_step=refresh, partial_steps=steps, fraction=fraction)
+        mask_policy=('per_frame_cumulative_attention_mass' if args.mask_spatial_radius == args.mask_temporal_radius == 0
+                     else 'per_frame_cumulative_attention_mass_then_3D_dilation'),
+        mask_normalization='spatial_patches_within_each_latent_frame',
+        car_attention_mass_fractions=args.car_fractions,
+        mask_phases=[dict(mask_refresh_step=refresh, partial_steps=steps, attention_mass=fraction)
                      for refresh, steps, fraction in zip(
-                         (2, 6, 11), ([3, 4, 5], [7, 8, 9, 10], [12, 13, 14, 15]), args.piano_fractions)],
+                         (2, 6, 11), ([3, 4, 5], [7, 8, 9, 10], [12, 13, 14, 15]), args.car_fractions)],
         mask_spatial_radius=args.mask_spatial_radius,
         mask_temporal_radius=args.mask_temporal_radius,
         mask_layers=[i + 1 for i in args.mask_layers],
         mask_head_stride=args.mask_head_stride,
-        inactive_kv='last_completed_full_target_step_at_every_layer_including_first',
-        mask_entity='piano',
+        inactive_kv='last_completed_full_target_step_at_each_deeper_layer_and_CFG_branch',
+        mask_entity='car',
         inactive_latents='held_at_full_anchor_then_UniP_jump_before_next_full_evaluation',
         mask_history_policy='restart_fine_history_when_new_tokens_become_active',
         dense_control=args.dense_control,
@@ -96,7 +94,7 @@ def main(args):
         return
 
     import torch
-    from chai_hsa_runtime import ChaiHSAExperiment, piano_token_positions
+    from chai_hsa_runtime import ChaiHSAExperiment, car_token_positions
     from sglang.multimodal_gen.configs.sample.sampling_params import SamplingParams
     from sglang.multimodal_gen.runtime.distributed import cleanup_dist_env_and_memory
     from sglang.multimodal_gen.runtime.entrypoints.utils import prepare_request
@@ -130,13 +128,13 @@ def main(args):
         tokenizer = worker.pipeline.get_module('tokenizer')
         preprocess = server.pipeline_config.preprocess_text_funcs[0]
         target_text = preprocess(plan['prompt_b']) if preprocess else plan['prompt_b']
-        positions, tokens = piano_token_positions(tokenizer, target_text)
-        plan.update(piano_text_positions=positions, target_text_tokens=tokens)
+        positions, tokens = car_token_positions(tokenizer, target_text)
+        plan.update(car_text_positions=positions, target_text_tokens=tokens)
         experiment = ChaiHSAExperiment(
-            output_dir, positions, args.mask_layers, args.piano_fraction,
+            output_dir, positions, args.mask_layers, args.car_fraction,
             args.mask_spatial_radius, args.mask_temporal_radius,
             args.score_chunk, args.mask_head_stride,
-            piano_fractions=args.piano_fractions,
+            car_fractions=args.car_fractions,
         )
         experiment.install(stage)
         settings = dict(
