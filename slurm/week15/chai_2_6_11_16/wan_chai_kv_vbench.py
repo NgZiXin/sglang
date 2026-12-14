@@ -1,4 +1,4 @@
-"""Run 50-step A and custom 11-step B, injecting A K/V at 997/986/969/949."""
+"""Run 50-step A and custom 11-step B, injecting A K/V at 997/992/980/949."""
 
 import argparse
 import csv
@@ -9,8 +9,8 @@ from pathlib import Path
 
 
 # Exact subset of the baseline 50-step schedule, using zero-based indices.
-B_SOURCE_INDICES = (0, 1, 5, 10, 15, 20, 25, 30, 35, 40, 45)
-B_TIMESTEPS = (999, 997, 986, 969, 949, 923, 888, 842, 774, 666, 470)
+B_SOURCE_INDICES = (0, 1, 3, 7, 15, 20, 25, 30, 35, 40, 45)
+B_TIMESTEPS = (999, 997, 992, 980, 949, 923, 888, 842, 774, 666, 470)
 TARGET_STEPS = (1, 2, 3, 4)
 SOURCE_STEPS = tuple(B_SOURCE_INDICES[j] for j in TARGET_STEPS)
 
