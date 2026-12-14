@@ -21,7 +21,8 @@ python slurm/week15/experiment4/wan_chai_hsa.py --dry-run --output-dir /tmp/chai
 The launcher follows `slurm/chai_baseline` and uses `slurm/common.sh` and its
 cluster environment. It requests one H100 96GB. It runs one prompt pair, without
 VBench batch evaluation. Extra arguments override defaults, for example
-`--car-fraction 0.4`.
+`--car-fractions 0.8 0.6 0.4`. The optional `--car-fraction 0.4` overrides all
+three phases with a uniform fraction.
 
 ## Schedule (one-based model evaluations)
 
@@ -56,10 +57,16 @@ softmax denominator. Scores are averaged across one-based layers
 5/10/15/20/25/30 and every second head. Scoring is query-chunked to avoid storing
 the entire video-to-text attention matrix.
 
-Each latent frame selects its top 30% of spatial tokens. Both spatial and
-temporal dilation radii default to zero, so each selected token remains one
-token without adding neighboring patches or frames. At the default resolution
-and frame count, each mask contains exactly 9,828 of 32,760 tokens (30%).
+Each latent frame selects spatial tokens according to the phase:
+
+| Mask refreshed at | Partial evaluations using the mask | Top fraction | Tokens at the default size |
+| --- | --- | --- | --- |
+| 2 | 3-5 | 75% | 24,570 / 32,760 |
+| 6 | 7-10 | 50% | 16,380 / 32,760 |
+| 11 | 12-15 | 25% | 8,190 / 32,760 |
+
+Both spatial and temporal dilation radii default to zero, so each selected
+token remains one token without adding neighboring patches or frames.
 These are configurable experimental defaults, not a validated car segmentation
 policy. The mask is frozen until the next full refresh. Setting either radius
 above zero explicitly enables dilation and can increase coverage substantially;

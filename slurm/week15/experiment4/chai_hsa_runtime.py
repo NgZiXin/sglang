@@ -204,13 +204,17 @@ class MultirateUniPC:
 
 
 class ChaiHSAExperiment:
-    def __init__(self, output_dir, car_positions, mask_layers, car_fraction=0.30,
+    def __init__(self, output_dir, car_positions, mask_layers, car_fraction=None,
                  spatial_radius=0, temporal_radius=0, score_chunk=256, head_stride=2,
-                 context_getter=None):
+                 context_getter=None, car_fractions=(0.75, 0.50, 0.25)):
         self.output_dir = Path(output_dir)
         self.car_positions = car_positions
         self.mask_layers = set(mask_layers)
-        self.car_fraction = car_fraction
+        self.car_fractions = ((car_fraction,) * len(MASK_STEPS) if car_fraction is not None
+                              else tuple(car_fractions))
+        if (len(self.car_fractions) != len(MASK_STEPS)
+                or not all(0 < fraction <= 1 for fraction in self.car_fractions)):
+            raise ValueError("Provide three phase fractions in (0, 1]")
         self.spatial_radius = spatial_radius
         self.temporal_radius = temporal_radius
         self.score_chunk = score_chunk
@@ -271,8 +275,9 @@ class ChaiHSAExperiment:
             if self.score_count != len(self.mask_layers):
                 raise RuntimeError(f"Expected {len(self.mask_layers)} attention probes, got {self.score_count}")
             scores = self.score_sum / self.score_count
+            fraction = self.car_fractions[MASK_STEPS.index(self.step)]
             self.token_mask = select_car_mask(
-                scores, self.grid, self.car_fraction, self.spatial_radius, self.temporal_radius,
+                scores, self.grid, fraction, self.spatial_radius, self.temporal_radius,
             )
             import numpy as np
             directory = self.output_dir / "masks"
@@ -285,6 +290,7 @@ class ChaiHSAExperiment:
             self.mask_events.append(dict(
                 step=self.step + 1, active_tokens=int(self.token_mask.sum()),
                 total_tokens=self.num_tokens, active_fraction=float(self.token_mask.float().mean()),
+                requested_fraction_before_dilation=fraction,
                 layers=[i + 1 for i in sorted(self.mask_layers)],
             ))
         elif self.token_mask is None or self.step >= 15:

@@ -74,6 +74,10 @@ def test_schedule_and_cli():
     assert plan['partial_steps'] == [3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15]
     assert plan['injection_steps'] == list(range(2, 17))
     assert plan['mask_refresh_steps'] == [2, 6, 11]
+    assert plan['car_fractions_before_dilation'] == [0.75, 0.50, 0.25]
+    assert [phase['fraction'] for phase in plan['mask_phases']] == [0.75, 0.50, 0.25]
+    uniform = experiment_plan(parse_args(['--output-dir', 'unused', '--car-fraction', '0.4']))
+    assert uniform['car_fractions_before_dilation'] == [0.4, 0.4, 0.4]
     assert all(s in FULL_STEPS for s in MASK_STEPS)
     with pytest.raises(SystemExit):
         parse_args(['--output-dir', 'unused', '--steps-b', '10'])
@@ -537,3 +541,24 @@ def test_partial_hook_argument_binding_and_original_rope_positions(tmp_path, cal
         assert bound['rope_cos_sin_cache'] is None
     else:
         torch.testing.assert_close(bound['rope_cos_sin_cache'], cache[selected])
+
+
+def test_phase_fractions_control_actual_sparse_query_counts(tmp_path, scheduler_class):
+    torch.manual_seed(3)
+    context = SimpleNamespace()
+    stage = TinyStage(ActualWanTinyModel(context), context)
+    experiment = ChaiHSAExperiment(tmp_path, [3], [0, 1, 2], context_getter=lambda: context)
+    experiment.install(stage)
+    try:
+        tiny_run(experiment, stage, new_scheduler(scheduler_class), 'source')
+        _, report = tiny_run(experiment, stage, new_scheduler(scheduler_class), 'hybrid', torch.tensor([6.0]))
+        assert [event['active_tokens'] for event in report['masks']] == [6, 4, 2]
+        assert [event['requested_fraction_before_dilation'] for event in report['masks']] == [0.75, 0.50, 0.25]
+        assert report['transformer_token_compute_fraction'] == (39 + 3 * .75 + 4 * .50 + 4 * .25) / 50
+        for event in report['attention']:
+            if event['context'] == 'fresh_car_and_cached_target':
+                expected = 6 if event['step'] <= 5 else 4 if event['step'] <= 10 else 2
+                assert event['queries'] == expected
+                assert event['context_tokens'] == 8
+    finally:
+        experiment.close()

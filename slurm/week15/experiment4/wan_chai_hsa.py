@@ -20,8 +20,11 @@ def parse_args(argv=None):
     parser.add_argument('--flow-shift', type=float, default=8.0)
     parser.add_argument('--guidance-scale', type=float, default=6.0)
     parser.add_argument('--negative-prompt', default=None)
-    parser.add_argument('--car-fraction', type=float, default=0.30,
-                        help='Top attention fraction per latent frame, before dilation')
+    parser.add_argument('--car-fractions', type=float, nargs=3, default=[0.75, 0.50, 0.25],
+                        metavar=('PHASE1', 'PHASE2', 'PHASE3'),
+                        help='Top attention fractions per latent frame for steps 3-5, 7-10, and 12-15')
+    parser.add_argument('--car-fraction', type=float, default=None,
+                        help='Optional uniform override of all three --car-fractions')
     parser.add_argument('--mask-layers', default='5,10,15,20,25,30',
                         help='One-based cross-attention layers to average')
     parser.add_argument('--mask-spatial-radius', type=int, default=0)
@@ -39,8 +42,10 @@ def parse_args(argv=None):
         parser.error('--mask-layers must be comma-separated one-based integers')
     if not args.mask_layers or min(args.mask_layers) < 0 or len(set(args.mask_layers)) != len(args.mask_layers):
         parser.error('--mask-layers must contain distinct positive integers')
-    if not 0 < args.car_fraction <= 1:
-        parser.error('--car-fraction must be in (0, 1]')
+    if args.car_fraction is not None:
+        args.car_fractions = [args.car_fraction] * 3
+    if not all(0 < fraction <= 1 for fraction in args.car_fractions):
+        parser.error('Car fractions must be in (0, 1]')
     if min(args.mask_spatial_radius, args.mask_temporal_radius) < 0:
         parser.error('Mask dilation radii must be nonnegative')
     if min(args.score_chunk, args.mask_head_stride, args.fps) < 1:
@@ -65,7 +70,10 @@ def experiment_plan(args):
         mask_refresh_steps=[2, 6, 11],
         mask_policy=('per_frame_top_fraction' if args.mask_spatial_radius == args.mask_temporal_radius == 0
                      else 'per_frame_top_fraction_then_3D_dilation'),
-        car_fraction_before_dilation=args.car_fraction,
+        car_fractions_before_dilation=args.car_fractions,
+        mask_phases=[dict(mask_refresh_step=refresh, partial_steps=steps, fraction=fraction)
+                     for refresh, steps, fraction in zip(
+                         (2, 6, 11), ([3, 4, 5], [7, 8, 9, 10], [12, 13, 14, 15]), args.car_fractions)],
         mask_spatial_radius=args.mask_spatial_radius,
         mask_temporal_radius=args.mask_temporal_radius,
         mask_layers=[i + 1 for i in args.mask_layers],
@@ -124,6 +132,7 @@ def main(args):
             output_dir, positions, args.mask_layers, args.car_fraction,
             args.mask_spatial_radius, args.mask_temporal_radius,
             args.score_chunk, args.mask_head_stride,
+            car_fractions=args.car_fractions,
         )
         experiment.install(stage)
         settings = dict(
