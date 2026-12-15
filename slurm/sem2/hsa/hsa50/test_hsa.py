@@ -21,7 +21,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from hsa import HSAState, euler_step, install_hsa, patchify
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from hsa50.hsa import HSAState, euler_step, install_hsa, patchify
 
 
 class Attention(nn.Module):
@@ -79,8 +80,8 @@ def unpatchify(tokens, shape):
 
 
 class Scheduler:
-    def __init__(self):
-        self.sigmas = torch.linspace(1, 0, 41)
+    def __init__(self, num_steps=40):
+        self.sigmas = torch.linspace(1, 0, num_steps + 1)
         self._step_index = None
 
     @property
@@ -95,31 +96,49 @@ class Scheduler:
 
 
 class TestHSA(unittest.TestCase):
+    num_steps = 40
+    entrypoint = Path(__file__).resolve()
+
+    def state(self, mode, seed, token_count):
+        return HSAState(mode, seed, token_count, num_steps=self.num_steps)
+
     def setUp(self):
         torch.manual_seed(7)
 
     def test_schedule_and_compute_fraction(self):
-        state = HSAState("random", 42, 100)
+        state = self.state("random", 42, 100)
         counts = []
-        for i in range(40):
+        for i in range(self.num_steps):
             state.step = i
             counts.append(100 if state.full_step() else state.baseline.numel())
-        self.assertEqual(counts[:4] + counts[36:], [100] * 8)
-        self.assertEqual(counts[4:36:4], [100] * 8)
-        self.assertEqual(counts.count(16), 24)
-        self.assertAlmostEqual(sum(counts) / 4000, 0.496)
-        self.assertEqual(HSAState("random", 42, 101).baseline.numel(), 17)
+        expected_full = (
+            {0, 1, 2, 3, 4, 8, 12, 16, 20, 24, 28, 32, 36, 37, 38, 39}
+            if self.num_steps == 40
+            else {0, 1, 4, 8, 12, 16, 18, 19}
+        )
+        self.assertEqual(
+            {i for i, count in enumerate(counts) if count == 100}, expected_full
+        )
+        self.assertAlmostEqual(sum(counts) / (self.num_steps * 100), 0.496)
+        self.assertAlmostEqual(
+            sum(counts) / 4000, 0.496 if self.num_steps == 40 else 0.248
+        )
+        self.assertEqual(self.state("random", 42, 101).baseline.numel(), 17)
 
     def test_random_does_not_consume_diffusion_rng(self):
         before = torch.random.get_rng_state().clone()
-        first = HSAState("random", 42, 100).baseline
-        second = HSAState("random", 42, 100).baseline
+        first = self.state("random", 42, 100).baseline
+        second = self.state("random", 42, 100).baseline
         torch.testing.assert_close(first, second)
         torch.testing.assert_close(before, torch.random.get_rng_state())
-        self.assertFalse(torch.equal(first, HSAState("random", 43, 100).baseline))
+        self.assertFalse(torch.equal(first, self.state("random", 43, 100).baseline))
 
     def test_dynamic_ranking_and_zero_denominator(self):
-        state = HSAState("dynamic", 42, 10)
+        if self.num_steps == 20:
+            with self.assertRaisesRegex(ValueError, "HSA-25"):
+                self.state("dynamic", 42, 10)
+            return
+        state = self.state("dynamic", 42, 10)
         for i in range(4):
             tokens = torch.ones(1, 10, 4)
             tokens[:, 7] = 1 + i
@@ -138,7 +157,7 @@ class TestHSA(unittest.TestCase):
         torch.testing.assert_close(unpatchify(patchify(latent), latent.shape), latent)
 
     def test_cache_updates_and_branch_isolation(self):
-        state = HSAState("random", 42, 10)
+        state = self.state("random", 42, 10)
         original = torch.randn(1, 10, 4)
         untouched = original.clone()
         state.update((0, False), original)
@@ -153,7 +172,7 @@ class TestHSA(unittest.TestCase):
         torch.testing.assert_close(original, untouched)
 
     def test_partial_attention_matches_dense_reference(self):
-        state = HSAState("random", 42, 10)
+        state = self.state("random", 42, 10)
         state.active = None
         q, k, v = (torch.randn(1, 10, 2, 4) for _ in range(3))
         state.update("k", k)
@@ -172,7 +191,7 @@ class TestHSA(unittest.TestCase):
     def test_hooks_keep_partial_blocks_compact_and_restore_output(self):
         model = TinyWan()
         branch = False
-        state = HSAState("random", 42, 10)
+        state = self.state("random", 42, 10)
         latent = torch.randn(1, 1, 1, 4, 10)
         with state.hooks(model, lambda: branch):
             positive = patchify(model(latent)).clone()
@@ -204,10 +223,10 @@ class TestHSA(unittest.TestCase):
         hooked = copy.deepcopy(plain)
         left = torch.randn(1, 1, 1, 4, 10)
         right = left.clone()
-        a, b = Scheduler(), Scheduler()
-        state = HSAState("off", 42, 10)
+        a, b = Scheduler(self.num_steps), Scheduler(self.num_steps)
+        state = self.state("off", 42, 10)
         with state.hooks(hooked, lambda: False):
-            for i in range(40):
+            for i in range(self.num_steps):
                 state.step = i
                 v_left, v_right = plain(left), hooked(right)
                 torch.testing.assert_close(v_left, v_right, rtol=0, atol=0)
@@ -218,10 +237,10 @@ class TestHSA(unittest.TestCase):
                 right = euler_step(b, v_right, i, right)[0]
                 torch.testing.assert_close(left, expected, rtol=0, atol=0)
                 torch.testing.assert_close(left, right, rtol=0, atol=0)
-        self.assertEqual(a.step_index, 40)
+        self.assertEqual(a.step_index, self.num_steps)
 
     def test_euler_upcasts_then_restores_dtype(self):
-        scheduler = Scheduler()
+        scheduler = Scheduler(self.num_steps)
         velocity = torch.tensor([0.37], dtype=torch.bfloat16)
         sample = torch.tensor([1.1], dtype=torch.bfloat16)
         expected = (
@@ -234,7 +253,7 @@ class TestHSA(unittest.TestCase):
 
     def test_cleanup_after_failure_and_next_request(self):
         model = TinyWan()
-        state = HSAState("random", 42, 10)
+        state = self.state("random", 42, 10)
         with self.assertRaisesRegex(RuntimeError, "injected"):
             with state.hooks(model, lambda: False):
                 model(torch.randn(1, 1, 1, 4, 10))
@@ -243,7 +262,7 @@ class TestHSA(unittest.TestCase):
         for module in model.modules():
             self.assertFalse(module._forward_pre_hooks)
             self.assertFalse(module._forward_hooks)
-        next_state = HSAState("random", 42, 10)
+        next_state = self.state("random", 42, 10)
         self.assertEqual(next_state.step, 0)
         self.assertIsNone(next_state.previous)
         with next_state.hooks(model, lambda: False):
@@ -277,10 +296,10 @@ class TestHSA(unittest.TestCase):
         def request(warmup=False, fail=False):
             return SimpleNamespace(
                 is_warmup=warmup,
-                scheduler=Scheduler(),
+                scheduler=Scheduler(self.num_steps),
                 seed=[42],
                 latents=initial.clone(),
-                num_inference_steps=2 if warmup else 40,
+                num_inference_steps=2 if warmup else self.num_steps,
                 is_cfg_negative=False,
                 fail=fail,
             )
@@ -290,12 +309,18 @@ class TestHSA(unittest.TestCase):
             patch.dict(
                 sys.modules, {module_name: SimpleNamespace(DenoisingStage=Stage)}
             ),
-            patch("hsa.validate"),
+            patch("hsa50.hsa.validate"),
             redirect_stdout(io.StringIO()),
         ):
-            install_hsa("dynamic")
+            install_hsa(
+                "dynamic" if self.num_steps == 40 else "random",
+                num_steps=self.num_steps,
+            )
             wrapper = Stage._denoise
-            install_hsa("dynamic")
+            install_hsa(
+                "dynamic" if self.num_steps == 40 else "random",
+                num_steps=self.num_steps,
+            )
             self.assertIs(Stage._denoise, wrapper)
             stage._denoise(request(warmup=True), None)
             failed = request(fail=True)
@@ -320,7 +345,7 @@ class TestHSA(unittest.TestCase):
         run = subprocess.run(
             [
                 sys.executable,
-                str(Path(__file__).resolve()),
+                str(self.entrypoint),
                 "generate",
                 "--model-path",
                 "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
@@ -335,7 +360,7 @@ class TestHSA(unittest.TestCase):
                 "--num-frames",
                 "5",
                 "--num-inference-steps",
-                "40",
+                str(self.num_steps),
                 "--attention-backend",
                 "fa",
                 "--enable-torch-compile",
@@ -357,7 +382,7 @@ class TestHSA(unittest.TestCase):
         self.assertIn("Real Wan full-active forward parity passed", run.stdout)
 
 
-def install_wan_verification():
+def install_wan_verification(num_steps=40):
     """Exercise the actual loaded Wan forward without loading another checkpoint."""
     from sglang.multimodal_gen.runtime.pipelines_core.stages.denoising import (
         DenoisingStage,
@@ -372,7 +397,7 @@ def install_wan_verification():
         forward = model.forward
         calls = 0
         _, _, f, h, w = batch.latents.shape
-        state = HSAState("off", 42, f * (h // 2) * (w // 2))
+        state = HSAState("off", 42, f * (h // 2) * (w // 2), num_steps=num_steps)
 
         def check_forward(*inputs, **kwargs):
             nonlocal calls
@@ -386,7 +411,7 @@ def install_wan_verification():
         model.forward = check_forward
         try:
             result = original(stage, batch, args)
-            if calls != (80 if batch.do_classifier_free_guidance else 40):
+            if calls != num_steps * (2 if batch.do_classifier_free_guidance else 1):
                 raise AssertionError(f"Unexpected real Wan forward count: {calls}")
             print("Real Wan full-active forward parity passed", flush=True)
             return result
@@ -394,7 +419,7 @@ def install_wan_verification():
             del model.forward
 
     DenoisingStage._denoise = denoise
-    install_hsa("off")
+    install_hsa("off", num_steps=num_steps)
 
 
 if __name__ == "__mp_main__" and os.environ.get("HSA_VERIFY_WAN_WORKER") == "1":

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """HSA-50 for eager, single-GPU Wan2.1-T2V-1.3B (40 steps).
 
-Run on the cluster with ``sbatch slurm/sem2/hsa/run_hsa.sh`` or use the
+Run on the cluster with ``sbatch slurm/sem2/hsa/hsa50/run_hsa.sh`` or use the
 normal SGLang CLI through this entry point, adding --hsa-mode off|dynamic|random:
 
-    python slurm/sem2/hsa/hsa.py generate --hsa-mode dynamic \
+    python slurm/sem2/hsa/hsa50/hsa.py generate --hsa-mode dynamic \
         --model-path Wan-AI/Wan2.1-T2V-1.3B-Diffusers \
         --prompt "a dog running happily" --num-inference-steps 40 \
         --attention-backend fa --enable-torch-compile false
 
 Euler uses Wan's original sigma/timestep grid in every mode. Dynamic allocation
 uses CFG-combined velocities from steps 0..3; membership then stays fixed.
+The sibling hsa25 entry point reuses these hooks with a 20-step random schedule.
 """
 
 import argparse
@@ -51,8 +52,18 @@ def patchify(velocity):
 class HSAState:
     """One request's fixed allocation, branch-local caches, and hook lifetime."""
 
-    def __init__(self, mode, seed, token_count):
+    def __init__(self, mode, seed, token_count, num_steps=40):
+        if num_steps not in (20, 40):
+            raise ValueError("HSA supports the 20-step and 40-step presets only")
+        if mode not in ("off", "dynamic", "random") or (
+            num_steps == 20 and mode == "dynamic"
+        ):
+            raise ValueError(
+                "HSA-25 supports off/random; HSA-50 supports off/dynamic/random"
+            )
         self.mode = mode
+        self.num_steps = num_steps
+        self.margin = num_steps // 10
         self.token_count = token_count
         self.step = 0
         self.active = None  # None means every token, in its original order.
@@ -76,7 +87,10 @@ class HSAState:
 
     def full_step(self):
         return (
-            self.mode == "off" or self.step < 4 or self.step >= 36 or self.step % 4 == 0
+            self.mode == "off"
+            or self.step < self.margin
+            or self.step >= self.num_steps - self.margin
+            or self.step % 4 == 0
         )
 
     def observe(self, velocity):
@@ -163,7 +177,7 @@ class HSAState:
             self.previous = self.scores = self.freqs = self.rope_cache = None
 
 
-def validate(stage, batch, args):
+def validate(stage, batch, args, num_steps=40):
     from sglang.multimodal_gen.runtime.models.dits.wanvideo import WanTransformer3DModel
     from sglang.multimodal_gen.runtime.platforms import AttentionBackendEnum
 
@@ -208,22 +222,26 @@ def validate(stage, batch, args):
     if batch.latents.shape[-1] % 2 or batch.latents.shape[-2] % 2:
         raise ValueError("HSA requires even latent spatial dimensions")
     if not batch.is_warmup and (
-        batch.num_inference_steps != 40 or len(batch.timesteps) != 40
+        batch.num_inference_steps != num_steps or len(batch.timesteps) != num_steps
     ):
-        raise ValueError("This HSA-50 experiment requires exactly 40 denoising steps")
+        raise ValueError(
+            f"This HSA preset requires exactly {num_steps} denoising steps"
+        )
 
 
-def install_hsa(mode):
+def install_hsa(mode, num_steps=40):
     from sglang.multimodal_gen.runtime.pipelines_core.stages.denoising import (
         DenoisingStage,
     )
 
     if getattr(DenoisingStage._denoise, "_hsa_installed", False):
+        if DenoisingStage._denoise._hsa_steps != num_steps:
+            raise ValueError("Run each HSA preset in a separate process")
         return
     original_denoise = DenoisingStage._denoise
 
     def denoise(stage, batch, server_args):
-        validate(stage, batch, server_args)
+        validate(stage, batch, server_args, num_steps)
         # Warmups use Euler too, but never install token hooks or retain statistics.
         scheduler = batch.scheduler
         old_step = scheduler.__dict__.get("step")
@@ -233,6 +251,7 @@ def install_hsa(mode):
             "off" if batch.is_warmup else mode,
             seed,
             frames * (height // 2) * (width // 2),
+            num_steps=num_steps,
         )
 
         def step(
@@ -260,17 +279,19 @@ def install_hsa(mode):
                 with state.hooks(stage.transformer, lambda: batch.is_cfg_negative):
                     result = original_denoise(stage, batch, server_args)
             if not batch.is_warmup:
-                if state.step != 40 or not bool(state.finite):
+                if state.step != num_steps or not bool(state.finite):
                     raise RuntimeError(
                         "HSA generation has missing steps or nonfinite velocities/latents"
                     )
-                fraction = sum(state.counts) / (40 * state.token_count)
+                fraction = sum(state.counts) / (num_steps * state.token_count)
                 print(
                     f"HSA mode={mode}; active tokens per step={state.counts}",
                     flush=True,
                 )
                 print(
-                    f"HSA token-compute fraction={fraction:.6f}; all velocities/latents finite",
+                    f"HSA token-compute fraction={fraction:.6f} of {num_steps}-step grid; "
+                    f"fraction of 40-step reference={fraction * num_steps / 40:.6f}; "
+                    "all velocities/latents finite",
                     flush=True,
                 )
             return result
@@ -281,6 +302,7 @@ def install_hsa(mode):
                 scheduler.step = old_step
 
     denoise._hsa_installed = True
+    denoise._hsa_steps = num_steps
     DenoisingStage._denoise = denoise
 
 
@@ -288,15 +310,21 @@ def install_hsa(mode):
 if __name__ == "__mp_main__" and "HSA_MODE" in os.environ:
     install_hsa(os.environ["HSA_MODE"])
 
-if __name__ == "__main__":
+
+def main(num_steps=40):
     parser = argparse.ArgumentParser(add_help=False)
+    modes = ("off", "random") if num_steps == 20 else ("off", "dynamic", "random")
     parser.add_argument(
-        "--hsa-mode", choices=("off", "dynamic", "random"), default="dynamic"
+        "--hsa-mode", choices=modes, default="random" if num_steps == 20 else "dynamic"
     )
     options, remaining = parser.parse_known_args()
     os.environ["HSA_MODE"] = options.hsa_mode
     sys.argv[1:] = remaining
-    install_hsa(options.hsa_mode)
-    from sglang.cli.main import main
+    install_hsa(options.hsa_mode, num_steps=num_steps)
+    from sglang.cli.main import main as sglang_main
 
+    sglang_main()
+
+
+if __name__ == "__main__":
     main()

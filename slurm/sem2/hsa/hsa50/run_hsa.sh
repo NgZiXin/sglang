@@ -7,18 +7,18 @@
 #SBATCH --time=00:45:00
 #SBATCH --output=wan-hsa-50-%j.out
 
-# Usage: sbatch slurm/sem2/hsa/run_hsa.sh
+# Usage: sbatch slurm/sem2/hsa/hsa50/run_hsa.sh
 # Override the prompt with: PROMPT="a dog running happily" sbatch ...
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 
-OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsa"
+OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsa/hsa50"
 setup_sglang_env
-EXPERIMENT="$REPO_DIR/slurm/sem2/hsa"
+EXPERIMENT="$REPO_DIR/slurm/sem2/hsa/hsa50"
 RUN_DIR=$(mktemp -d "$OUTPUT_DIR/run_${SLURM_JOB_ID:-manual}_XXXXXX")
 mkdir -p "$RUN_DIR"/{videos,perf,logs}
 
-PROMPT_CONFIG=$(python3 - "$EXPERIMENT/horse.json" <<'PY'
+PROMPT_CONFIG=$(python3 - "$EXPERIMENT/../horse.json" <<'PY'
 import json
 import sys
 with open(sys.argv[1], encoding="utf-8") as file:
@@ -31,7 +31,7 @@ PY
 mapfile -t PROMPT_FIELDS <<< "$PROMPT_CONFIG"
 SEED="${PROMPT_FIELDS[0]}"
 PROMPT="${PROMPT:-${PROMPT_FIELDS[1]}}"
-cp "$EXPERIMENT/horse.json" "$RUN_DIR/horse.json"
+cp "$EXPERIMENT/../horse.json" "$RUN_DIR/horse.json"
 printf '%s\n' "$PROMPT" > "$RUN_DIR/prompt.txt"
 
 # Keep all three runs eager, dense, and resident; do not inherit cache settings.
@@ -40,7 +40,7 @@ export SGLANG_DIFFUSION_CFG_GATE_STEP=1
 
 for MODE in off dynamic random; do
   python3 "$EXPERIMENT/hsa.py" generate --hsa-mode "$MODE" \
-    --model-path Wan-AI/Wan2.1-T2V-1.3B-Diffusers \
+    --model-path Wan-AI/Wan2.1-T2V-1.3B-Diffusers --flow-shift 8 --guidance-scale 6 \
     --num-gpus 1 --encoder-parallel replicate \
     --attention-backend fa --enable-torch-compile false \
     --enable-breakable-cuda-graph false \
