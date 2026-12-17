@@ -22,7 +22,7 @@ class TestSchedule(unittest.TestCase):
             return ScheduleState("step-random", 42, tokens)
 
     def test_full_steps_match_requested_schedule(self):
-        self.assertEqual(FULL_STEPS, {0, 2, 8, 16, 24, 32, 36, 38})
+        self.assertEqual(FULL_STEPS, {0, 1, 2, 3, 36, 37, 38, 39})
         state = self.state(160)
         counts = []
         for step in range(40):
@@ -32,9 +32,8 @@ class TestSchedule(unittest.TestCase):
         self.assertEqual({i for i, n in enumerate(counts) if n == 160}, FULL_STEPS)
         self.assertEqual(counts.count(10), 32)
         self.assertEqual(sum(counts) / (40 * 160), 0.25)
-        # Odd steps in the first/last four still run the 6.25% subset.
-        for step in (1, 3, 37, 39):
-            self.assertEqual(counts[step], 10)
+        self.assertEqual(counts[:4] + counts[36:], [160] * 8)
+        self.assertEqual(counts[4:36], [10] * 32)
 
     def test_off_mode_computes_every_token_at_every_step(self):
         state = ScheduleState("off", 42, 160)

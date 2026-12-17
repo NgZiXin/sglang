@@ -7,7 +7,7 @@
 #SBATCH --time=01:00:00
 #SBATCH --output=wan-hsa25-40step-%j.out
 
-# Generate ONE video: eight fixed full steps and 6.25% tokens on all other steps.
+# Generate ONE video: first/last four steps full; 6.25% tokens on all middle steps.
 # Usage: sbatch slurm/sem2/hsa/hsa25_40step_schedule/run_hsa.sh
 # PROMPT="..." may override the shared horse.json prompt.
 set -euo pipefail

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """40-step Euler schedule targeting 25% token computation.
 
-Full-compute indices (zero-based): 0, 2, 8, 16, 24, 32, 36, 38.
+Full-compute indices (zero-based): 0, 1, 2, 3, 36, 37, 38, 39.
 Every other step independently samples 6.25% of latent tokens, rounded up.
-Both CFG branches share each step's subset. Even the intervening boundary
-steps compute this subset; no step skips the model entirely.
+Both CFG branches share each step's subset. Only the first and last four
+steps compute all tokens; the 32 middle steps have no full refreshes.
 
 Usage: sbatch slurm/sem2/hsa/hsa25_40step_schedule/run_hsa.sh
 Direct: python .../hsa.py generate --num-inference-steps 40 ...
@@ -20,7 +20,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from hsa50 import hsa as shared
 
-FULL_STEPS = frozenset({0, 2, 8, 16, 24, 32, 36, 38})
+FULL_STEPS = frozenset({0, 1, 2, 3, 36, 37, 38, 39})
 
 
 class ScheduleState(shared.HSAState):
