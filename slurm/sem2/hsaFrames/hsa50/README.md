@@ -1,6 +1,6 @@
 # Frame-level HSA-50
 
-This is a standalone frame allocation variant of `../hsa/hsa50`, for eager,
+This is a standalone frame allocation variant of `../../hsa/hsa50`, for eager,
 single-GPU Wan2.1-T2V-1.3B with dense FlashAttention and 40 Euler steps.
 
 ## Allocation
@@ -73,14 +73,14 @@ No first-frame reservation is applied.
 From the repository root on the cluster:
 
 ```bash
-sbatch slurm/sem2/hsaFrames/run_hsa.sh
+sbatch slurm/sem2/hsaFrames/hsa50/run_hsa.sh
 # Optional prompt override:
-PROMPT="a dog running happily" sbatch slurm/sem2/hsaFrames/run_hsa.sh
+PROMPT="a dog running happily" sbatch slurm/sem2/hsaFrames/hsa50/run_hsa.sh
 ```
 
 The runner uses the same model, prompt/seed, generation parameters and timing
 summary as hsa50. It generates `off`, `dynamic`, `random`, and `motion` videos, performance
-JSON and logs under `$SCRATCH/sglang/outputs/sem2/hsaFrames/run_<job>_<suffix>/`.
+JSON and logs under `$SCRATCH/sglang/outputs/sem2/hsaFrames/hsa50/run_<job>_<suffix>/`.
 Logs include selected zero-based latent-frame IDs, per-step active frame/token
 counts, the realized compute fraction and the finite-value check.
 The `motion` log also records the TMM scores for every latent frame.
@@ -93,9 +93,9 @@ Use `--hsa-mode motion` to select the SemCache-inspired allocator directly.
 ## Verify
 
 ```bash
-python slurm/sem2/hsaFrames/test_hsa.py
+python slurm/sem2/hsaFrames/hsa50/test_hsa.py
 # On a configured CUDA cluster with the checkpoint available:
-HSA_RUN_GPU_TESTS=1 python slurm/sem2/hsaFrames/test_hsa.py
+HSA_RUN_GPU_TESTS=1 python slurm/sem2/hsaFrames/hsa50/test_hsa.py
 ```
 
 CPU tests cover frame scoring/rounding, complete spatial membership, positional

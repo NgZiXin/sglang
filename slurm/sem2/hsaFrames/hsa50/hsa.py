@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Frame-level HSA-50 for eager, single-GPU Wan2.1-T2V-1.3B.
 
-Run ``sbatch slurm/sem2/hsaFrames/run_hsa.sh`` or pass --hsa-mode
+Run ``sbatch slurm/sem2/hsaFrames/hsa50/run_hsa.sh`` or pass --hsa-mode
 off|dynamic|random|motion to this entry point with the normal SGLang generate CLI.
 Allocation is over latent frames (21 for an 81-frame output), not decoded frames.
 Every selected frame contributes ALL its spatial tokens. Dynamic membership is

@@ -7,14 +7,14 @@
 #SBATCH --time=00:45:00
 #SBATCH --output=wan-hsa-frames-50-%j.out
 
-# Usage: sbatch slurm/sem2/hsaFrames/run_hsa.sh
+# Usage: sbatch slurm/sem2/hsaFrames/hsa50/run_hsa.sh
 # Override the prompt with: PROMPT="a dog running happily" sbatch ...
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 
-OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsaFrames"
+OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsaFrames/hsa50"
 setup_sglang_env
-EXPERIMENT="$REPO_DIR/slurm/sem2/hsaFrames"
+EXPERIMENT="$REPO_DIR/slurm/sem2/hsaFrames/hsa50"
 RUN_DIR=$(mktemp -d "$OUTPUT_DIR/run_${SLURM_JOB_ID:-manual}_XXXXXX")
 mkdir -p "$RUN_DIR"/{videos,perf,logs}
 

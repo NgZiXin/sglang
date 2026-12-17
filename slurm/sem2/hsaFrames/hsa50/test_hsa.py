@@ -21,8 +21,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hsaFrames.hsa import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from hsaFrames.hsa50.hsa import (
     HSAState, euler_step, install_hsa, patchify, temporal_motion_scores,
 )
 
@@ -312,7 +312,7 @@ class TestHSA(unittest.TestCase):
                 patch.dict(
                     sys.modules, {module_name: SimpleNamespace(DenoisingStage=Stage)}
                 ),
-                patch("hsaFrames.hsa.validate"),
+                patch("hsaFrames.hsa50.hsa.validate"),
                 redirect_stdout(io.StringIO()),
             ):
                 install_hsa(
