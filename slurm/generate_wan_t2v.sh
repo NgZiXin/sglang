@@ -10,7 +10,7 @@
 set -euo pipefail
 
 source "$HOME/cp4101/sglang/slurm/common.sh"
-OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsa/baseline"
+OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsa/baseline_20steps"
 setup_sglang_env
 
 PROMPT_CONFIG=$(python3 - "$REPO_DIR/slurm/sem2/hsa/horse.json" <<'PY'
@@ -35,7 +35,7 @@ sglang generate \
   --width 832 \
   --num-frames 81 \
   --fps 16 \
-  --num-inference-steps 40 \
+  --num-inference-steps 20 \
   --guidance-scale 6 \
   --flow-shift 8 \
   --save-output \
