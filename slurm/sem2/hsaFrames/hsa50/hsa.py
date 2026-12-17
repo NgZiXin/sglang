@@ -7,6 +7,8 @@ Allocation is over latent frames (21 for an 81-frame output), not decoded frames
 Every selected frame contributes ALL its spatial tokens. Dynamic membership is
 fixed after CFG-combined velocities from steps 0..3. Other steps, caches, RoPE,
 and Euler integration follow the token-level hsa/hsa50 experiment.
+The sibling hsa25 entry point reuses these hooks with 20 steps and random
+whole-frame allocation (off/random only).
 """
 
 import argparse
@@ -65,15 +67,17 @@ class HSAState:
     """One request's allocation, branch-local caches, and hook lifetime."""
 
     def __init__(self, mode, seed, frame_count, tokens_per_frame, num_steps=40):
-        if num_steps != 40:
-            raise ValueError("Frame-level HSA-50 requires 40 steps")
+        if num_steps not in (20, 40):
+            raise ValueError("Frame-level HSA supports 20-step and 40-step presets only")
+        if num_steps == 20 and mode not in ("off", "random"):
+            raise ValueError("Frame-level HSA-25 supports off/random only")
         if mode not in ("off", "dynamic", "random", "motion"):
             raise ValueError("Frame-level HSA supports off/dynamic/random/motion")
         if frame_count <= 0 or tokens_per_frame <= 0:
             raise ValueError("Frame count and tokens per frame must be positive")
         self.mode = mode
         self.num_steps = num_steps
-        self.margin = 4
+        self.margin = num_steps // 10
         self.frame_count = frame_count
         self.tokens_per_frame = tokens_per_frame
         self.token_count = frame_count * tokens_per_frame
@@ -382,11 +386,11 @@ if __name__ == "__mp_main__" and "HSA_FRAMES_MODE" in os.environ:
 
 def main(num_steps=40, default_mode=None):
     parser = argparse.ArgumentParser(add_help=False)
-    modes = ("off", "dynamic", "random", "motion")
+    modes = ("off", "random") if num_steps == 20 else ("off", "dynamic", "random", "motion")
     parser.add_argument(
         "--hsa-mode",
         choices=modes,
-        default=default_mode or "dynamic",
+        default=default_mode or ("random" if num_steps == 20 else "dynamic"),
     )
     options, remaining = parser.parse_known_args()
     os.environ["HSA_FRAMES_MODE"] = options.hsa_mode

@@ -275,7 +275,8 @@ class TestHSA(unittest.TestCase):
     def test_request_wrapper_restores_scheduler_and_resets_after_warmup_and_failure(
         self,
     ):
-        for mode in ("dynamic", "motion", "random"):
+        modes = ("random",) if self.num_steps == 20 else ("dynamic", "motion", "random")
+        for mode in modes:
             class Stage:
                 def __init__(self):
                     self.transformer = TinyWan()
