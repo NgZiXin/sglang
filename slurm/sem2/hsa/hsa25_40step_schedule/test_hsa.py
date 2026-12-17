@@ -1,7 +1,6 @@
 """CPU checks: python slurm/sem2/hsa/hsa25_40step_schedule/test_hsa.py."""
 
 import io
-import os
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -11,63 +10,59 @@ from unittest.mock import patch
 
 import torch
 
-from hsa import SweepState, full_step_indices, shared
+from hsa import ScheduleState, FULL_STEPS, shared
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from hsa50.test_hsa import Scheduler, TinyWan
 
 
-class TestSweep(unittest.TestCase):
-    def state(self, full, tokens):
-        with patch.dict(os.environ, {"HSA_FULL_STEPS": str(full)}), redirect_stdout(
-            io.StringIO()
-        ):
-            return SweepState("step-random", 42, tokens)
+class TestSchedule(unittest.TestCase):
+    def state(self, tokens):
+        with redirect_stdout(io.StringIO()):
+            return ScheduleState("step-random", 42, tokens)
 
-    def test_full_steps_are_uniform_with_fixed_boundaries(self):
-        for total in range(5, 10):
-            full = full_step_indices(total)
-            self.assertEqual(len(full), total)
-            self.assertTrue({0, 1, 38, 39} <= full)
-            anchors = sorted(full - {0, 39})
-            gaps = [b - a for a, b in zip(anchors, anchors[1:])]
-            self.assertLessEqual(max(gaps) - min(gaps), 1)
-        self.assertEqual(full_step_indices(6), {0, 1, 13, 26, 38, 39})
+    def test_full_steps_match_requested_schedule(self):
+        self.assertEqual(FULL_STEPS, {0, 2, 8, 16, 24, 32, 36, 38})
+        state = self.state(160)
+        counts = []
+        for step in range(40):
+            state.step = step
+            selected = state.select_active("cpu")
+            counts.append(160 if selected is None else selected.numel())
+        self.assertEqual({i for i, n in enumerate(counts) if n == 160}, FULL_STEPS)
+        self.assertEqual(counts.count(10), 32)
+        self.assertEqual(sum(counts) / (40 * 160), 0.25)
+        # Odd steps in the first/last four still run the 6.25% subset.
+        for step in (1, 3, 37, 39):
+            self.assertEqual(counts[step], 10)
 
-    def test_budget_is_25_percent_for_every_configuration(self):
-        for total in range(5, 10):
-            tokens = 12 * (40 - total)
-            state = self.state(total, tokens)
-            counts = []
-            for step in range(40):
-                state.step = step
-                selected = state.select_active("cpu")
-                counts.append(tokens if selected is None else selected.numel())
-            self.assertEqual(counts.count(tokens), total)
-            self.assertEqual(sum(counts) / (40 * tokens), 0.25)
+    def test_off_mode_computes_every_token_at_every_step(self):
+        state = ScheduleState("off", 42, 160)
+        for step in range(40):
+            state.step = step
+            self.assertIsNone(state.select_active("cpu"))
 
     def test_seeded_masks_are_shared_per_step_and_rounding_is_bounded(self):
         before = torch.random.get_rng_state().clone()
-        for total in range(5, 10):
-            a, b = self.state(total, 101), self.state(total, 101)
-            actual = 0
-            previous = None
-            for step in range(40):
-                a.step = b.step = step
-                left, right = a.select_active("cpu"), b.select_active("cpu")
-                if left is None:
-                    self.assertIsNone(right)
-                    actual += 101
-                    continue
-                torch.testing.assert_close(left, right)
-                torch.testing.assert_close(left, a.select_active("cpu"))
-                self.assertEqual(left.unique().numel(), a.partial_count)
-                if previous is not None:
-                    self.assertFalse(torch.equal(left, previous))
-                previous = left.clone()
-                actual += left.numel()
-            self.assertGreaterEqual(actual, 1010)
-            self.assertLess(actual, 1010 + 40 - total)
+        a, b = self.state(101), self.state(101)
+        actual = 0
+        previous = None
+        for step in range(40):
+            a.step = b.step = step
+            left, right = a.select_active("cpu"), b.select_active("cpu")
+            if left is None:
+                self.assertIsNone(right)
+                actual += 101
+                continue
+            torch.testing.assert_close(left, right)
+            torch.testing.assert_close(left, a.select_active("cpu"))
+            self.assertEqual(left.unique().numel(), a.partial_count)
+            if previous is not None:
+                self.assertFalse(torch.equal(left, previous))
+            previous = left.clone()
+            actual += left.numel()
+        self.assertGreaterEqual(actual, 1010)
+        self.assertLess(actual, 1010 + 32)
         torch.testing.assert_close(before, torch.random.get_rng_state())
 
     @torch.no_grad()
@@ -92,15 +87,14 @@ class TestSweep(unittest.TestCase):
             is_warmup=False,
             seed=42,
             scheduler=Scheduler(),
-            latents=torch.randn(1, 1, 1, 4, 34),
+            latents=torch.randn(1, 1, 1, 4, 32),
         )
         stage = Stage()
         logs = io.StringIO()
         name = "sglang.multimodal_gen.runtime.pipelines_core.stages.denoising"
         with (
             patch.dict(sys.modules, {name: SimpleNamespace(DenoisingStage=Stage)}),
-            patch.dict(os.environ, {"HSA_FULL_STEPS": "6"}),
-            patch.object(shared, "HSAState", SweepState),
+            patch.object(shared, "HSAState", ScheduleState),
             patch.object(shared, "validate"),
             redirect_stdout(logs),
         ):
@@ -113,10 +107,10 @@ class TestSweep(unittest.TestCase):
             self.assertFalse(module._forward_pre_hooks)
             self.assertFalse(module._forward_hooks)
 
-    def test_invalid_full_step_counts(self):
-        for count in (0, 4, 10, 40):
+    def test_invalid_mode_or_step_count(self):
+        for mode, steps in (("dynamic", 40), ("random", 40), ("step-random", 20)):
             with self.assertRaises(ValueError):
-                full_step_indices(count)
+                ScheduleState(mode, 42, 160, num_steps=steps)
 
 
 if __name__ == "__main__":
