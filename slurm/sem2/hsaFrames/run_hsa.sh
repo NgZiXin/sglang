@@ -34,11 +34,11 @@ PROMPT="${PROMPT:-${PROMPT_FIELDS[1]}}"
 cp "$EXPERIMENT/horse.json" "$RUN_DIR/horse.json"
 printf '%s\n' "$PROMPT" > "$RUN_DIR/prompt.txt"
 
-# Keep all three runs eager, dense, and resident; do not inherit cache settings.
+# Keep all four runs eager, dense, and resident; do not inherit cache settings.
 export SGLANG_CACHE_DIT_ENABLED=false
 export SGLANG_DIFFUSION_CFG_GATE_STEP=1
 
-for MODE in off dynamic random; do
+for MODE in off dynamic random motion; do
   python3 "$EXPERIMENT/hsa.py" generate --hsa-mode "$MODE" \
     --model-path Wan-AI/Wan2.1-T2V-1.3B-Diffusers --flow-shift 8 --guidance-scale 6 \
     --num-gpus 1 --encoder-parallel replicate \
@@ -63,7 +63,7 @@ from pathlib import Path
 root = Path(sys.argv[1])
 baseline = None
 print("\nMode       Denoising (s)  Speedup vs Euler")
-for mode in ("off", "dynamic", "random"):
+for mode in ("off", "dynamic", "random", "motion"):
     perf = json.loads((root / "perf" / f"{mode}.json").read_text())
     steps = perf["denoise_steps_ms"]
     if len(steps) != 40 or {row["step"] for row in steps} != set(range(40)):

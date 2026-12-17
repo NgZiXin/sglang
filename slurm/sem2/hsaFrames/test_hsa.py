@@ -22,7 +22,9 @@ from torch import nn
 from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hsaFrames.hsa import HSAState, euler_step, install_hsa, patchify
+from hsaFrames.hsa import (
+    HSAState, euler_step, install_hsa, patchify, temporal_motion_scores,
+)
 
 
 class Attention(nn.Module):
@@ -273,71 +275,72 @@ class TestHSA(unittest.TestCase):
     def test_request_wrapper_restores_scheduler_and_resets_after_warmup_and_failure(
         self,
     ):
-        class Stage:
-            def __init__(self):
-                self.transformer = TinyWan()
+        for mode in ("dynamic", "motion", "random"):
+            class Stage:
+                def __init__(self):
+                    self.transformer = TinyWan()
 
-            def _denoise(self, batch, args):
-                batch.scheduler._step_index = None
-                for i in range(batch.num_inference_steps):
-                    batch.is_cfg_negative = False
-                    positive = self.transformer(batch.latents)
-                    batch.is_cfg_negative = True
-                    negative = self.transformer(batch.latents + 1)
-                    if batch.fail:
-                        raise RuntimeError("injected request failure")
-                    velocity = negative + 3 * (positive - negative)
-                    batch.latents = batch.scheduler.step(velocity, i, batch.latents)[0]
-                return batch
+                def _denoise(self, batch, args):
+                    batch.scheduler._step_index = None
+                    for i in range(batch.num_inference_steps):
+                        batch.is_cfg_negative = False
+                        positive = self.transformer(batch.latents)
+                        batch.is_cfg_negative = True
+                        negative = self.transformer(batch.latents + 1)
+                        if batch.fail:
+                            raise RuntimeError("injected request failure")
+                        velocity = negative + 3 * (positive - negative)
+                        batch.latents = batch.scheduler.step(velocity, i, batch.latents)[0]
+                    return batch
 
-        stage = Stage()
-        initial = torch.randn(1, 1, 10, 4, 6)
+            stage = Stage()
+            initial = torch.randn(1, 1, 10, 4, 6)
 
-        def request(warmup=False, fail=False):
-            return SimpleNamespace(
-                is_warmup=warmup,
-                scheduler=Scheduler(self.num_steps),
-                seed=[42],
-                latents=initial.clone(),
-                num_inference_steps=2 if warmup else self.num_steps,
-                is_cfg_negative=False,
-                fail=fail,
-            )
+            def request(warmup=False, fail=False):
+                return SimpleNamespace(
+                    is_warmup=warmup,
+                    scheduler=Scheduler(self.num_steps),
+                    seed=[42],
+                    latents=initial.clone(),
+                    num_inference_steps=2 if warmup else self.num_steps,
+                    is_cfg_negative=False,
+                    fail=fail,
+                )
 
-        module_name = "sglang.multimodal_gen.runtime.pipelines_core.stages.denoising"
-        with (
-            patch.dict(
-                sys.modules, {module_name: SimpleNamespace(DenoisingStage=Stage)}
-            ),
-            patch("hsaFrames.hsa.validate"),
-            redirect_stdout(io.StringIO()),
-        ):
-            install_hsa(
-                "dynamic" if self.num_steps == 40 else "random",
-                num_steps=self.num_steps,
-            )
-            wrapper = Stage._denoise
-            install_hsa(
-                "dynamic" if self.num_steps == 40 else "random",
-                num_steps=self.num_steps,
-            )
-            self.assertIs(Stage._denoise, wrapper)
-            with self.assertRaisesRegex(ValueError, "separate process"):
-                install_hsa("off", num_steps=self.num_steps)
-            stage._denoise(request(warmup=True), None)
-            failed = request(fail=True)
-            with self.assertRaisesRegex(RuntimeError, "injected request failure"):
-                stage._denoise(failed, None)
-            self.assertNotIn("step", failed.scheduler.__dict__)
-            first, second = request(), request()
-            stage._denoise(first, None)
-            stage._denoise(second, None)
-            torch.testing.assert_close(first.latents, second.latents, rtol=0, atol=0)
-            self.assertNotIn("step", first.scheduler.__dict__)
-            self.assertIs(first.scheduler.step.__func__, Scheduler.step)
-        for module in stage.transformer.modules():
-            self.assertFalse(module._forward_pre_hooks)
-            self.assertFalse(module._forward_hooks)
+            module_name = "sglang.multimodal_gen.runtime.pipelines_core.stages.denoising"
+            with (
+                patch.dict(
+                    sys.modules, {module_name: SimpleNamespace(DenoisingStage=Stage)}
+                ),
+                patch("hsaFrames.hsa.validate"),
+                redirect_stdout(io.StringIO()),
+            ):
+                install_hsa(
+                    mode,
+                    num_steps=self.num_steps,
+                )
+                wrapper = Stage._denoise
+                install_hsa(
+                    mode,
+                    num_steps=self.num_steps,
+                )
+                self.assertIs(Stage._denoise, wrapper)
+                with self.assertRaisesRegex(ValueError, "separate process"):
+                    install_hsa("off", num_steps=self.num_steps)
+                stage._denoise(request(warmup=True), None)
+                failed = request(fail=True)
+                with self.assertRaisesRegex(RuntimeError, "injected request failure"):
+                    stage._denoise(failed, None)
+                self.assertNotIn("step", failed.scheduler.__dict__)
+                first, second = request(), request()
+                stage._denoise(first, None)
+                stage._denoise(second, None)
+                torch.testing.assert_close(first.latents, second.latents, rtol=0, atol=0)
+                self.assertNotIn("step", first.scheduler.__dict__)
+                self.assertIs(first.scheduler.step.__func__, Scheduler.step)
+            for module in stage.transformer.modules():
+                self.assertFalse(module._forward_pre_hooks)
+                self.assertFalse(module._forward_hooks)
 
     @unittest.skipUnless(
         os.environ.get("HSA_RUN_GPU_TESTS") == "1", "opt-in real Wan GPU check"
@@ -386,6 +389,67 @@ class TestHSA(unittest.TestCase):
 
 
 class TestFrameAllocation(unittest.TestCase):
+    def test_temporal_motion_formula_and_boundary(self):
+        latent = torch.tensor([[[[[3.0]], [[4.0]], [[-4.0]], [[-4.0]]]]])
+        actual = temporal_motion_scores(latent)
+        expected = torch.tensor([[1 / (7 + 1e-8), 1 / (7 + 1e-8),
+                                  8 / (8 + 1e-8), 0]])
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            temporal_motion_scores(torch.zeros(1, 2, 4, 2, 2)), torch.zeros(1, 4)
+        )
+        torch.testing.assert_close(
+            temporal_motion_scores(torch.ones(1, 2, 1, 2, 2)), torch.zeros(1, 1)
+        )
+        # Norm is over all channels/spatial positions, with invariance to
+        # positive scaling up to epsilon, and no bf16 norm overflow.
+        tiled = latent.expand(1, 2, 4, 2, 2).to(torch.bfloat16)
+        torch.testing.assert_close(temporal_motion_scores(tiled * 10000), expected)
+        with self.assertRaises(ValueError):
+            temporal_motion_scores(torch.ones(1, 4))
+
+    def test_motion_uses_clean_estimate_once_and_keeps_complete_frames(self):
+        state = HSAState("motion", 42, 10, 2)
+        clean = torch.ones(1, 1, 10, 2, 4)
+        clean[:, :, 7:] = -1  # The largest difference is at frame 7.
+        velocity = torch.full_like(clean, 100)
+        velocity[:, :, 2:4] = -100  # Noisy sample has an unrelated large change.
+        sample = clean + 0.75 * velocity
+        self.assertNotEqual(
+            temporal_motion_scores(sample)[0].argmax().item(), 7
+        )
+        for step in range(4):
+            state.step = step
+            state.observe(velocity, sample, 0.75)
+            if step < 3:
+                self.assertIsNone(state.baseline)
+        # Frame 7 wins; zero-score ties deterministically choose frame 0.
+        self.assertEqual(state.baseline_frames.tolist(), [0, 7])
+        self.assertEqual(state.baseline.tolist(), [0, 1, 14, 15])
+        torch.testing.assert_close(state.motion_scores, temporal_motion_scores(clean)[0])
+        state.step = 8
+        state.observe(torch.randn_like(velocity), torch.randn_like(sample), 0.5)
+        self.assertEqual(state.baseline_frames.tolist(), [0, 7])
+
+    def test_motion_ties_single_frame_and_nonfinite_scores(self):
+        state = HSAState("motion", 42, 21, 1)
+        state.step = 3
+        zero = torch.zeros(1, 1, 21, 2, 2)
+        state.observe(zero, zero, 0.5)
+        self.assertEqual(state.baseline_frames.tolist(), [0, 1, 2, 3])
+        state = HSAState("motion", 42, 1, 1)
+        state.step = 3
+        single = torch.ones(1, 1, 1, 2, 2)
+        state.observe(single, single, 0.5)
+        self.assertEqual(state.baseline_frames.tolist(), [0])
+        state = HSAState("motion", 42, 10, 1)
+        state.step = 3
+        with self.assertRaisesRegex(ValueError, "current sample and sigma"):
+            state.observe(torch.zeros(1, 1, 10, 2, 2))
+        bad = torch.full((1, 1, 10, 2, 2), float("nan"))
+        with self.assertRaisesRegex(RuntimeError, "Nonfinite temporal motion"):
+            state.observe(bad, bad, 0.5)
+
     def test_random_frame_membership_does_not_depend_on_spatial_resolution(self):
         before = torch.random.get_rng_state().clone()
         small = HSAState("random", 42, 21, 2)

@@ -2,7 +2,7 @@
 """Frame-level HSA-50 for eager, single-GPU Wan2.1-T2V-1.3B.
 
 Run ``sbatch slurm/sem2/hsaFrames/run_hsa.sh`` or pass --hsa-mode
-off|dynamic|random to this entry point with the normal SGLang generate CLI.
+off|dynamic|random|motion to this entry point with the normal SGLang generate CLI.
 Allocation is over latent frames (21 for an 81-frame output), not decoded frames.
 Every selected frame contributes ALL its spatial tokens. Dynamic membership is
 fixed after CFG-combined velocities from steps 0..3. Other steps, caches, RoPE,
@@ -44,14 +44,31 @@ def patchify(velocity):
     )
 
 
+def temporal_motion_scores(latent, epsilon=1e-8):
+    """SemCache Eq. 9 over adjacent latent frames, in FP32.
+
+    Frame 0 inherits the first pair's score because it has no predecessor.
+    A one-frame clip has zero temporal motion. Return [batch, frames].
+    """
+    if latent.ndim != 5 or latent.shape[2] < 1:
+        raise ValueError("Motion scoring requires [batch, channels, frames, height, width]")
+    frames = latent.float().permute(0, 2, 1, 3, 4).flatten(2)
+    if frames.shape[1] == 1:
+        return frames.new_zeros(frames.shape[:2])
+    norms = torch.linalg.vector_norm(frames, dim=-1)
+    differences = torch.linalg.vector_norm(frames[:, 1:] - frames[:, :-1], dim=-1)
+    pairs = differences / (norms[:, 1:] + norms[:, :-1] + epsilon)
+    return torch.cat((pairs[:, :1], pairs), dim=1)
+
+
 class HSAState:
     """One request's allocation, branch-local caches, and hook lifetime."""
 
     def __init__(self, mode, seed, frame_count, tokens_per_frame, num_steps=40):
         if num_steps != 40:
             raise ValueError("Frame-level HSA-50 requires 40 steps")
-        if mode not in ("off", "dynamic", "random"):
-            raise ValueError("Frame-level HSA supports off/dynamic/random")
+        if mode not in ("off", "dynamic", "random", "motion"):
+            raise ValueError("Frame-level HSA supports off/dynamic/random/motion")
         if frame_count <= 0 or tokens_per_frame <= 0:
             raise ValueError("Frame count and tokens per frame must be positive")
         self.mode = mode
@@ -61,6 +78,7 @@ class HSAState:
         self.tokens_per_frame = tokens_per_frame
         self.token_count = frame_count * tokens_per_frame
         self.baseline_frames = None
+        self.motion_scores = None
         self.step = 0
         self.active = None  # None means every token, in its original order.
         self.baseline = None
@@ -100,10 +118,31 @@ class HSAState:
             return None
         return self.baseline.to(device)
 
-    def observe(self, velocity):
+    def observe(self, velocity, sample=None, sigma=None):
         """Called once per Euler step, after both CFG branches have been combined."""
         finite = torch.isfinite(velocity).all()
         self.finite = finite if self.finite is None else self.finite & finite
+        if self.mode == "motion" and self.step == 3:
+            if sample is None or sigma is None:
+                raise ValueError("Motion allocation requires the current sample and sigma")
+            if sample.shape != velocity.shape or (
+                sample.shape[0], sample.shape[2]
+            ) != (1, self.frame_count):
+                raise ValueError("Motion allocation requires the fixed single-sample frame grid")
+            # For flow matching, z_sigma = z_0 + sigma * velocity. Estimate z_0
+            # before Euler advances the sample, to reduce noise-driven rankings.
+            estimate = sample.float() - sigma * velocity.float()
+            self.motion_scores = temporal_motion_scores(estimate)[0]
+            if not bool(torch.isfinite(self.motion_scores).all()):
+                raise RuntimeError("Nonfinite temporal motion scores")
+            # Exact cardinality keeps the HSA-50 budget even for tied scores.
+            # Stable sorting makes ties prefer lower frame indices.
+            self.set_baseline_frames(
+                self.motion_scores.argsort(descending=True, stable=True)[
+                    : math.ceil(0.16 * self.frame_count)
+                ]
+            )
+            return
         if self.mode != "dynamic" or self.step >= 4:
             return
         if velocity.shape[0] != 1 or velocity.shape[2] != self.frame_count:
@@ -270,7 +309,11 @@ def install_hsa(mode, num_steps=40):
         def step(
             scheduler, model_output, timestep, sample, return_dict=False, generator=None
         ):
-            state.observe(model_output)
+            if scheduler.step_index is None:
+                scheduler._init_step_index(timestep)
+            state.observe(
+                model_output, sample=sample, sigma=scheduler.sigmas[scheduler.step_index]
+            )
             result = euler_step(
                 scheduler, model_output, timestep, sample, return_dict, generator
             )
@@ -297,6 +340,12 @@ def install_hsa(mode, num_steps=40):
                         "HSA generation has missing steps or nonfinite velocities/latents"
                     )
                 fraction = sum(state.counts) / (num_steps * state.token_count)
+                if state.motion_scores is not None:
+                    print(
+                        "HSA Frames motion source=predicted-clean-latent at step 3; "
+                        f"SemCache TMM scores={state.motion_scores.tolist()}",
+                        flush=True,
+                    )
                 print(
                     f"HSA Frames mode={mode}; latent frames={state.frame_count}; "
                     f"tokens per frame={state.tokens_per_frame}; "
@@ -333,7 +382,7 @@ if __name__ == "__mp_main__" and "HSA_FRAMES_MODE" in os.environ:
 
 def main(num_steps=40, default_mode=None):
     parser = argparse.ArgumentParser(add_help=False)
-    modes = ("off", "dynamic", "random")
+    modes = ("off", "dynamic", "random", "motion")
     parser.add_argument(
         "--hsa-mode",
         choices=modes,
