@@ -19,7 +19,7 @@ if [[ $# -gt 1 || ( "$MODE" != step-random && "$MODE" != off ) ]]; then
 fi
 source "$HOME/cp4101/sglang/slurm/common.sh"
 
-OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsa/50random"
+OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsa/50random/recompute_per_4"
 setup_sglang_env
 EXPERIMENT="$REPO_DIR/slurm/sem2/hsa/50random"
 RUN_DIR=$(mktemp -d "$OUTPUT_DIR/${MODE}_${SLURM_JOB_ID:-manual}_XXXXXX")
