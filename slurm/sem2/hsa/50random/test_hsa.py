@@ -1,0 +1,126 @@
+"""CPU tests: python slurm/sem2/hsa/50random/test_hsa.py."""
+
+import io
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from hsa50.hsa import HSAState, install_hsa
+from hsa50.test_hsa import Scheduler, TinyWan, patchify
+
+
+class TestStepRandom(unittest.TestCase):
+    @torch.no_grad()
+    def test_full_request_uses_new_schedule(self):
+        class Stage:
+            def __init__(self):
+                self.transformer = TinyWan()
+
+            def _denoise(self, batch, args):
+                for step in range(40):
+                    batch.is_cfg_negative = False
+                    positive = self.transformer(batch.latents)
+                    batch.is_cfg_negative = True
+                    negative = self.transformer(batch.latents + 1)
+                    velocity = negative + 6 * (positive - negative)
+                    batch.latents = batch.scheduler.step(velocity, step, batch.latents)[
+                        0
+                    ]
+                return batch
+
+        stage = Stage()
+        batch = SimpleNamespace(
+            is_warmup=False,
+            seed=42,
+            scheduler=Scheduler(),
+            latents=torch.randn(1, 1, 1, 4, 8),
+        )
+        logs = io.StringIO()
+        name = "sglang.multimodal_gen.runtime.pipelines_core.stages.denoising"
+        with (
+            patch.dict(sys.modules, {name: SimpleNamespace(DenoisingStage=Stage)}),
+            patch("hsa50.hsa.validate"),
+            redirect_stdout(logs),
+        ):
+            install_hsa("step-random")
+            stage._denoise(batch, None)
+        self.assertIn("fraction of 40-step reference=0.500000", logs.getvalue())
+        self.assertTrue(torch.isfinite(batch.latents).all())
+        self.assertNotIn("step", batch.scheduler.__dict__)
+        for module in stage.transformer.modules():
+            self.assertFalse(module._forward_pre_hooks)
+            self.assertFalse(module._forward_hooks)
+
+    def test_schedule_and_total_compute(self):
+        state = HSAState("step-random", 42, 104)
+        counts = []
+        for step in range(40):
+            state.step = step
+            active = state.select_active("cpu")
+            counts.append(104 if active is None else active.numel())
+        self.assertEqual(counts, [104] * 4 + [39] * 32 + [104] * 4)
+        self.assertEqual(sum(counts) / 4160, 0.5)
+
+    def test_resampling_reproducibility_and_rng_isolation(self):
+        rng = torch.random.get_rng_state().clone()
+        a, b = (HSAState("step-random", 42, 104) for _ in range(2))
+        previous = None
+        for step in range(4, 36):
+            a.step = b.step = step
+            selected = a.select_active("cpu")
+            torch.testing.assert_close(selected, b.select_active("cpu"))
+            torch.testing.assert_close(selected, a.select_active("cpu"))
+            self.assertEqual(selected.unique().numel(), 39)
+            if previous is not None:
+                self.assertFalse(torch.equal(selected, previous))
+            previous = selected.clone()
+        torch.testing.assert_close(rng, torch.random.get_rng_state())
+
+    def test_rounding_odd_token_counts(self):
+        state = HSAState("step-random", 42, 101)
+        state.step = 4
+        self.assertEqual(state.select_active("cpu").numel(), 38)
+
+    @torch.no_grad()
+    def test_cfg_shares_subset_and_skipped_velocities_stay_cached(self):
+        model = TinyWan()
+        state = HSAState("step-random", 42, 10)
+        latent = torch.randn(1, 1, 1, 4, 10)
+        branch = False
+        with state.hooks(model, lambda: branch):
+            positive = patchify(model(latent)).clone()
+            branch = True
+            negative = patchify(model(latent + 1)).clone()
+            for step in (4, 5):
+                state.step = step
+                branch = False
+                output = patchify(model(latent + 2)).clone()
+                active = state.active.clone()
+                self.assertEqual(state.observed_count, 4)
+                skipped = torch.ones(10, dtype=torch.bool)
+                skipped[active] = False
+                torch.testing.assert_close(output[:, skipped], positive[:, skipped])
+                positive = output
+                branch = True
+                output = patchify(model(latent + 3)).clone()
+                torch.testing.assert_close(state.active, active)
+                torch.testing.assert_close(output[:, skipped], negative[:, skipped])
+                negative = output
+            state.step = 36
+            model(latent)
+            self.assertIsNone(state.active)
+            self.assertEqual(state.observed_count, 10)
+        self.assertFalse(state.cache)
+        for module in model.modules():
+            self.assertFalse(module._forward_pre_hooks)
+            self.assertFalse(module._forward_hooks)
+
+
+if __name__ == "__main__":
+    unittest.main()

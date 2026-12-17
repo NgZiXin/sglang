@@ -50,13 +50,13 @@ def patchify(velocity):
 
 
 class HSAState:
-    """One request's fixed allocation, branch-local caches, and hook lifetime."""
+    """One request's allocation, branch-local caches, and hook lifetime."""
 
     def __init__(self, mode, seed, token_count, num_steps=40):
         if num_steps not in (20, 40):
             raise ValueError("HSA supports the 20-step and 40-step presets only")
-        if mode not in ("off", "dynamic", "random") or (
-            num_steps == 20 and mode == "dynamic"
+        if mode not in ("off", "dynamic", "random", "step-random") or (
+            num_steps == 20 and mode not in ("off", "random")
         ):
             raise ValueError(
                 "HSA-25 supports off/random; HSA-50 supports off/dynamic/random"
@@ -75,10 +75,11 @@ class HSAState:
         self.counts = []
         self.freqs = self.rope_cache = None
         self.observed_count = None
+        self.selected_step = None
+        self.generator = torch.Generator(device="cpu").manual_seed(seed)
         if mode == "random":
-            generator = torch.Generator(device="cpu").manual_seed(seed)
             self.baseline = (
-                torch.randperm(token_count, generator=generator)[
+                torch.randperm(token_count, generator=self.generator)[
                     : math.ceil(0.16 * token_count)
                 ]
                 .sort()
@@ -90,8 +91,22 @@ class HSAState:
             self.mode == "off"
             or self.step < self.margin
             or self.step >= self.num_steps - self.margin
-            or self.step % 4 == 0
+            or (self.mode != "step-random" and self.step % 4 == 0)
         )
+
+    def select_active(self, device):
+        if self.full_step():
+            return None
+        if self.mode == "step-random" and self.selected_step != self.step:
+            self.baseline = (
+                torch.randperm(self.token_count, generator=self.generator)[
+                    : math.ceil(self.token_count * 0.375)
+                ]
+                .sort()
+                .values
+            )
+            self.selected_step = self.step
+        return self.baseline.to(device)
 
     def observe(self, velocity):
         """Called once per Euler step, after both CFG branches have been combined."""
@@ -133,9 +148,7 @@ class HSAState:
                 hidden = args[0]
                 if hidden.shape[:2] != (1, self.token_count):
                     raise ValueError("HSA requires one sample and a fixed token grid")
-                self.active = (
-                    None if self.full_step() else self.baseline.to(hidden.device)
-                )
+                self.active = self.select_active(hidden.device)
                 self.observed_count = (
                     self.token_count if self.active is None else self.active.numel()
                 )
@@ -311,11 +324,15 @@ if __name__ == "__mp_main__" and "HSA_MODE" in os.environ:
     install_hsa(os.environ["HSA_MODE"])
 
 
-def main(num_steps=40):
+def main(num_steps=40, default_mode=None):
     parser = argparse.ArgumentParser(add_help=False)
     modes = ("off", "random") if num_steps == 20 else ("off", "dynamic", "random")
+    if default_mode == "step-random":
+        modes = ("off", "step-random")
     parser.add_argument(
-        "--hsa-mode", choices=modes, default="random" if num_steps == 20 else "dynamic"
+        "--hsa-mode",
+        choices=modes,
+        default=default_mode or ("random" if num_steps == 20 else "dynamic"),
     )
     options, remaining = parser.parse_known_args()
     os.environ["HSA_MODE"] = options.hsa_mode
