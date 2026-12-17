@@ -91,7 +91,7 @@ class HSAState:
             self.mode == "off"
             or self.step < self.margin
             or self.step >= self.num_steps - self.margin
-            or (self.mode != "step-random" and self.step % 4 == 0)
+            or self.step % 4 == 0
         )
 
     def select_active(self, device):
@@ -100,7 +100,7 @@ class HSAState:
         if self.mode == "step-random" and self.selected_step != self.step:
             self.baseline = (
                 torch.randperm(self.token_count, generator=self.generator)[
-                    : math.ceil(self.token_count * 0.375)
+                    : math.ceil(self.token_count / 6)
                 ]
                 .sort()
                 .values

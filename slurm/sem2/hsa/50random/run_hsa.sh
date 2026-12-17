@@ -8,8 +8,8 @@
 #SBATCH --output=wan-50random-%j.out
 
 # Run ONE mode: sbatch slurm/sem2/hsa/50random/run_hsa.sh [step-random|off]
-# Default: resample 37.5% of tokens each middle step; "off" is Euler-40.
-# First/last four steps are full-compute: about 50% token computation overall.
+# Default: resample one-sixth of tokens on each partial step; "off" is Euler-40.
+# First/last four and every fourth middle step are full-compute: about 50% overall.
 # Override the prompt with: PROMPT="a dog running happily" sbatch ...
 set -euo pipefail
 MODE="${1:-step-random}"

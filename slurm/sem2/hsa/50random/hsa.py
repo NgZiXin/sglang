@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Resample 37.5% of latent tokens at every middle step of a 40-step Euler run.
+"""Resample one-sixth of latent tokens on partial steps of a 40-step Euler run.
 
-The first and last four steps compute all tokens. Each middle step samples
+The first/last four steps and every fourth middle step compute all tokens.
+Each remaining step samples
 without replacement, independently of other steps, using a separate seeded RNG.
 Both CFG branches and every block share the same subset for that step.
 This uses about 50% of full token computation; runtime is measured separately.
