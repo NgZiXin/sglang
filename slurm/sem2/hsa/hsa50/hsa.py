@@ -56,7 +56,7 @@ class HSAState:
         if num_steps not in (20, 40):
             raise ValueError("HSA supports the 20-step and 40-step presets only")
         if mode not in ("off", "dynamic", "random", "step-random") or (
-            num_steps == 20 and mode not in ("off", "random")
+            num_steps == 20 and mode not in ("off", "random", "step-random")
         ):
             raise ValueError(
                 "HSA-25 supports off/random; HSA-50 supports off/dynamic/random"
