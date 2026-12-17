@@ -1,0 +1,16 @@
+{
+  "seed": 42,
+  "sample_index": 0,
+  "prompts": [
+    {
+      "prompt_id": "p01_subject_consistency",
+      "group": "subject_consistency",
+      "prompt_en": "a horse galloping across an open field",
+      "dimension": [
+        "subject_consistency",
+        "motion_smoothness",
+        "dynamic_degree"
+      ]
+    }
+  ]
+}
