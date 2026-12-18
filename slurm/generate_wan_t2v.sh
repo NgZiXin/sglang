@@ -4,13 +4,13 @@
 #SBATCH --gpus=h100-96
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
-#SBATCH --time=00:20:00
+#SBATCH --time=00:50:00
 #SBATCH --output=wan-t2v-%j.out
 
 set -euo pipefail
 
 source "$HOME/cp4101/sglang/slurm/common.sh"
-OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/hsa/baseline_40steps"
+OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/baseline/baseline_50steps"
 setup_sglang_env
 
 PROMPT_CONFIG=$(python3 - "$REPO_DIR/slurm/sem2/hsa/horse.json" <<'PY'
@@ -35,7 +35,7 @@ sglang generate \
   --width 832 \
   --num-frames 81 \
   --fps 16 \
-  --num-inference-steps 40 \
+  --num-inference-steps 50 \
   --guidance-scale 6 \
   --flow-shift 8 \
   --save-output \
