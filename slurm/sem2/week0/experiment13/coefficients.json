@@ -1,0 +1,59 @@
+{
+  "suite": "suite_1448019_DDh1hW",
+  "training": [
+    [
+      "harp",
+      42
+    ],
+    [
+      "harp",
+      123
+    ],
+    [
+      "lake",
+      42
+    ],
+    [
+      "lake",
+      123
+    ],
+    [
+      "still_life",
+      42
+    ],
+    [
+      "still_life",
+      123
+    ],
+    [
+      "street",
+      42
+    ],
+    [
+      "street",
+      123
+    ],
+    [
+      "surf",
+      42
+    ],
+    [
+      "surf",
+      123
+    ]
+  ],
+  "rows": 460,
+  "tolerance": 0.1,
+  "A": {
+    "intercept": -0.4113279019222571,
+    "hist_fraction": 1.3597036746575517,
+    "delta_sigma": 8.54078982770811,
+    "mean_age": 0.0
+  },
+  "B": {
+    "intercept": -0.11310885530871195,
+    "hist_fraction": 1.0931312652079022,
+    "delta_sigma": 8.878694110388203,
+    "mean_age": -0.052163800233166566
+  }
+}
