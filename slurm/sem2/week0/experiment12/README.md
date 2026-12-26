@@ -2,6 +2,24 @@
 
 Run `sbatch generate.sh` from this directory. One H100 job generates one dense Wan2.1 T2V 1.3B video (horse prompt, seed 42, CFG 6, 50 steps, flow shift 8, 81 frames at 480 × 832). PROMPT and SEED are optional overrides. The Slurm log prints the output folder. There is no threshold sweep or sparse video generation.
 
+## Six prompts with paired seeds
+
+Use `sbatch suite.sh` for the extended study. The original `sbatch generate.sh` remains a single horse run. Both use the same capture_case.sh. The suite runs one job with sequential captures. Each of the six prompts in prompts.tsv uses seeds 42 and 123, giving 12 dense trajectories with no threshold search. Expect roughly 3 GiB of NPZ data plus videos and logs. The Slurm log prints the output folder.
+
+The suite checks for the original horse/42 measurements.npz at the Experiment 12 scratch root or one directory below it. It only imports an exact SHA-256 match. If the file is elsewhere on the cluster, set HORSE_ARCHIVE to its absolute path before submission. When no matching file is available and no override is set, it generates horse/42 too. Each case has its own prompt_id/seed folder. The default asynchronous threshold is 0.158489 and evaluation tolerance is 0.10. The two dense starting and ending steps and uncapped refresh intervals are unchanged.
+
+Start with findings.csv. Every gain is in percentage points. Positive values favour the method named in the metric. Check positive_runs out of 12 and positive_both_seeds out of six. Each trajectory has equal weight. The seeds are paired replications of each prompt.
+
+- combined_gain_pp measures how much adding F4 to historical CFG reduces asynchronous budget MAE.
+- incremental_f4_gain_pp adds F4 to a baseline using historical CFG fraction, current sigma gap and mean token age. These two extra features require no dense front blocks.
+- early_hist_advantage_pp compares historical CFG with F4 on steps 11–38. late_f4_advantage_pp compares F4 with historical CFG on steps 39–48. The split was chosen after the original horse run and is now held fixed.
+- hist_rank_advantage_pp measures the historical CFG advantage in recall at the same oracle token count over adaptive steps 3–48.
+- per_run.csv uses the original expanding fit for steps 11–48. paired_seeds.csv gives changes from seed 42 to 123. intervals.csv and interval_summary.csv use the common fixed-interval windows. saturation_pct counts the percentage of steps where every token was predicted unsafe.
+- heldout.csv fits a frozen mapping using all steps 3–48 of the other five prompts, excluding both seeds of the test prompt. Evaluation covers steps 11–48 for comparison with the rolling fits. This tests transfer across prompts on dense replay, not live sparse quality or speed.
+- runs.csv tracks completed cases. For CPU-only reanalysis with NumPy, run `python suite.py /path/to/suite_folder` after copying the full suite including prompts.tsv. It rewrites default analysis CSVs. The --generate flag is only for cluster use with the generation environment active. It reuses existing measurements in that suite directory after checking metadata.
+
+Run `python -B -m unittest -v test_replay test_suite` for all local tests.
+
 ## Reusing the archive
 
 Default analysis covers intervals 1, 2, 4, 6, 8 and 10 plus an asynchronous replay. To change the intervals or replay policy after the job finishes, use NumPy and Python 3.10+ on CPU.

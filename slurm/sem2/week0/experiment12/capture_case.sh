@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$TOKEN_RUN"
+export SEED="${SEED:-42}" TOKEN_CFG=6 SGLANG_CACHE_DIT_ENABLED=false SGLANG_DIFFUSION_CFG_GATE_STEP=1
+export PROMPT="${PROMPT:-a horse galloping across an open field}"
+printf '%s\n' "$PROMPT" > "$ROOT/prompt.txt"
+printf '%s\n' "$SEED" > "$ROOT/seed.txt"
+python3 "$SCRIPT_DIR/capture.py" generate \
+  --model-path Wan-AI/Wan2.1-T2V-1.3B-Diffusers --num-gpus 1 \
+  --attention-backend fa --encoder-parallel replicate \
+  --enable-torch-compile false --enable-breakable-cuda-graph false \
+  --dit-cpu-offload false --dit-layerwise-offload false \
+  --prompt "$PROMPT" --seed "$SEED" --height 480 --width 832 \
+  --num-frames 81 --fps 16 --num-inference-steps 50 \
+  --guidance-scale "$TOKEN_CFG" --flow-shift 8 --save-output \
+  --output-file-path "$TOKEN_RUN/video.mp4" --perf-dump-path "$TOKEN_RUN/perf.json" \
+  </dev/null 2>&1 | tee "$TOKEN_RUN/run.log"
+test -s "$TOKEN_RUN/video.mp4"
+test -s "$TOKEN_RUN/measurements.npz"
