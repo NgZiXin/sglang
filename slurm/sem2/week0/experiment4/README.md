@@ -1,6 +1,6 @@
 # Experiment 4 — Sparse Wan inference with token-local refreshes
 
-From the cluster checkout, submit one four-run comparison.
+From the cluster checkout, submit one six-run comparison.
 
     cd slurm/sem2/week0/experiment4
     sbatch generate.sh
@@ -16,14 +16,20 @@ $SCRATCH/sglang/outputs/sem2/week0/experiment4. No SGLang source edits.
 * dense runs the original denoising loop without sparse hooks.
 * fixed refreshes every INTERVAL steps (2). All tokens start together,
   so this baseline alternates full and skipped computations.
-* middle_step measures mean absolute conditional residual change since
-  each token's previous refresh, divided by its own elapsed steps.
-  Refresh when that rate times current age exceeds MIDDLE_THRESHOLD (0.063096).
-* cfg_sigma measures guided MAE on each refreshed token between the current
-  prediction and the prediction using its old residual at the current input
-  and head. Divide by elapsed scheduler sigma distance. Refresh when the
-  estimated error over the current sigma distance exceeds CFG_THRESHOLD
-  (0.158489). The extra head evaluation only covers refreshed tokens.
+* middle_step and middle_sigma measure mean absolute change in the
+  conditional residual since that token's last refresh. Both use
+  MIDDLE_THRESHOLD (0.063096).
+* cfg_step and cfg_sigma measure guided MAE between the current
+  prediction and the prediction using the previous residual at the current
+  input and head. Both use CFG_THRESHOLD (0.158489). The extra head
+  evaluation covers only refreshed tokens.
+
+Each signal is divided by the elapsed distance between a token's last
+two refreshes, then multiplied by its current distance from the latest
+refresh. The step variants use elapsed denoising steps. The sigma variants
+use absolute scheduler sigma differences. Refresh when the result exceeds
+the threshold. Both variants of a signal share a threshold so only the
+distance calculation changes within each pair.
 
 The thresholds are starting points from the offline sweep, not matched
 compute budgets. Actual gaps and observations depend on earlier sparse
@@ -34,7 +40,7 @@ dense steps and MAX_AGE=10 limit stale entries. These count within the
 
     MIDDLE_THRESHOLD=0.04 CFG_THRESHOLD=0.10 sbatch --export=ALL generate.sh
 
-For a full-refresh sanity check use WARMUP=50 TAIL=0. Compare all four
+For a full-refresh sanity check use WARMUP=50 TAIL=0. Compare all six
 videos and latent errors for agreement before interpreting speed.
 
 ## Sparse execution
@@ -55,7 +61,14 @@ refresh cached features but cannot undo earlier latent drift.
 
 ## Reading results
 
-Start with summary.csv. It reports actual mean active fraction, full/empty
+Start with summary.csv. speedup_after_first compares steps 2–50 on
+both sides to reduce sensitivity to startup. sigma_minus_step.csv gives
+the sigma result minus the step result within each signal. Negative time
+or error differences favor sigma. Positive PSNR differences favor sigma.
+delta_active_fraction is a fraction, so 0.05 means five percentage points.
+Check this difference before interpreting a change in speed or fidelity.
+
+The summary includes all completed runs. It reports actual mean active fraction, full/empty
 steps, peak allocated GPU memory during denoising, total denoising-step
 time, speedup versus dense, final latent MAE and relative L1, decoded RGB
 MAE on [0,1] and PSNR in dB. The reference latent is temporary. No NPZ files

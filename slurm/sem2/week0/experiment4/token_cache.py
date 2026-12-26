@@ -5,15 +5,19 @@ from contextlib import contextmanager
 import torch
 
 
+ADAPTIVE = ("middle_step", "middle_sigma", "cfg_step", "cfg_sigma")
+
+
 class TokenCache:
     def __init__(self, mode, sigmas, steps, threshold, interval=2, max_age=10,
                  warmup=2, tail=2, guidance=6.0):
-        if mode not in ("fixed", "middle_step", "cfg_sigma"):
+        if mode not in ("fixed", *ADAPTIVE):
             raise ValueError(mode)
         if not (2 <= warmup <= steps and 0 <= tail <= steps-warmup
                 and 1 <= interval <= max_age and math.isfinite(threshold) and threshold >= 0):
             raise ValueError("Invalid cache settings")
         self.mode, self.steps, self.threshold = mode, steps, threshold
+        self.signal, _, self.distance = mode.partition("_")
         self.interval, self.max_age = interval, max_age
         self.warmup, self.tail, self.guidance = warmup, tail, guidance
         self.sigma = torch.as_tensor(sigmas).detach().float().flatten()[:steps]
@@ -38,7 +42,7 @@ class TokenCache:
             raise RuntimeError("Unexpected token grid or extra timestep")
         self.age = self.t - self.last
         self.elapsed = ((self.sigma[self.last] - self.sigma[self.t])
-                        if self.mode == "cfg_sigma" and self.t else self.age.float())
+                        if self.distance == "sigma" and self.t else self.age.float())
         forced = self.t < self.warmup or self.t >= self.steps - self.tail
         self.ids = None
         promoted = False
@@ -103,9 +107,9 @@ class TokenCache:
         fresh = out - base
         if b in self.residual:
             cache = self.residual[b]
-            if self.mode == "middle_step" and b == "cond":
+            if self.signal == "middle" and b == "cond":
                 self.change = (fresh.float() - self.take(cache).float()).abs().mean(-1)[0]
-            if self.mode == "cfg_sigma":
+            if self.signal == "cfg":
                 self.probe = base + self.take(cache)
             if self.ids is None:
                 cache.copy_(fresh)
@@ -141,7 +145,7 @@ class TokenCache:
     def commit(self):
         if self.t and self.active and self.mode != "fixed":
             delta = self.pending["cond"]
-            if self.mode == "cfg_sigma":
+            if self.signal == "cfg":
                 other = self.pending["uncond"]
                 delta = (other + self.guidance * (delta-other)).abs().mean(-1)[0]
             if self.ids is None:

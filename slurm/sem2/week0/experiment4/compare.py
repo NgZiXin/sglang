@@ -25,7 +25,7 @@ def frame_errors(reference, candidate):
 
 def compare(root, videos=True):
     rows = []
-    for mode in ("dense", "fixed", "middle_step", "cfg_sigma"):
+    for mode in ("dense", "fixed", "middle_step", "middle_sigma", "cfg_step", "cfg_sigma"):
         folder = root/mode
         if not (folder/"metrics.json").exists():
             if mode == "dense":
@@ -46,9 +46,14 @@ def compare(root, videos=True):
         for r in activity:
             r["duration_ms"] = ms[int(r["step"])]
         write(folder/"steps.csv", activity)
+        row["signal"], _, row["distance"] = mode.partition("_")
+        row["first_step_s"] = ms[1]/1000
+        row["after_first_s"] = sum(v for i, v in ms.items() if i > 1)/1000
         row["denoise_s"] = sum(ms.values())/1000
         if mode == "dense":
             baseline = row["denoise_s"]
+            baseline_after_first = row["after_first_s"]
+        row["speedup_after_first"] = baseline_after_first / row["after_first_s"]
         row["speedup"] = baseline / row["denoise_s"]
         print("{mode:12} {active_fraction:6.1%} active  {denoise_s:7.2f}s  "
               "{speedup:5.2f}x  latent rel L1={latent_rel_l1:.4f}".format(**row))
@@ -59,6 +64,20 @@ def compare(root, videos=True):
                 row.update(frame_errors(reference, candidate))
         rows.append(row)
     write(root/"summary.csv", rows)
+    by_mode = {r["mode"]: r for r in rows}
+    changes = []
+    for signal in ("middle", "cfg"):
+        step, sigma = (by_mode.get(signal + "_" + d) for d in ("step", "sigma"))
+        if step and sigma:
+            pair = dict(signal=signal, step_threshold=step.get("threshold"),
+                        sigma_threshold=sigma.get("threshold"))
+            for metric in ("active_fraction", "denoise_s", "after_first_s",
+                           "latent_rel_l1", "psnr_db", "rgb_mae"):
+                if metric in step and metric in sigma:
+                    pair["delta_" + metric] = sigma[metric] - step[metric]
+            changes.append(pair)
+    if changes:
+        write(root/"sigma_minus_step.csv", changes)
     return rows
 
 

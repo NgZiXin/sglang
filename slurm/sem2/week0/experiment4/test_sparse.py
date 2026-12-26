@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from token_cache import TokenCache
+from token_cache import ADAPTIVE, TokenCache
 from compare import compare, frame_errors
 
 torch.set_num_threads(1)
@@ -156,7 +156,7 @@ class TestSparse(unittest.TestCase):
             frame_errors([x], [x, x])
 
     def test_live_decisions(self):
-        for mode in ("middle_step", "cfg_sigma"):
+        for mode in ADAPTIVE:
             state = TokenCache(mode, torch.linspace(1., 0., 51), 50, .12,
                                max_age=5, warmup=2, tail=2)
             with state.install(self.model, lambda: self.branch):
@@ -168,10 +168,34 @@ class TestSparse(unittest.TestCase):
                 self.assertTrue(any(0 < r["active"] < 6 for r in state.rows))
                 self.assertEqual([r["active"] for r in state.rows[-2:]], [6,6])
 
+    def test_signal_and_distance_are_independent(self):
+        # First interval is 0.1, then 0.3. Age alone would give a ratio of one.
+        sigmas = torch.tensor([1., .9, .6, .5])
+        for mode in ADAPTIVE:
+            with self.subTest(mode=mode):
+                state = TokenCache(mode, sigmas, 4, .5, warmup=2, tail=0)
+                with state.install(self.model, lambda: self.branch):
+                    self.run_pair(self.x)
+                    old = {b: v.clone() for b, v in state.residual.items()}
+                    x = self.x+.3
+                    current = self.run_pair(x)
+                    if mode.startswith("cfg"):
+                        dc, du = [current[b] - ((x+old[b])*3+1)*2
+                                  for b in ("cond", "uncond")]
+                        change = (du+6*(dc-du)).abs().mean(-1)[0]
+                    else:
+                        change = (state.residual["cond"]-old["cond"]).abs().mean(-1)[0]
+                    use_sigma = mode.endswith("sigma")
+                    torch.testing.assert_close(state.rate, change / (.1 if use_sigma else 1.))
+                    state.threshold = float(change.max()) * 1.5
+                    self.run_pair(x+.1)
+                    self.assertEqual(state.active > 0, use_sigma)
+                    self.run_pair(x+.2)
+
     def test_timing(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            for mode, ms in [("dense",20), ("fixed",10)]:
+            for mode, ms in [("dense",20), ("fixed",10)] + list(zip(ADAPTIVE, [11,9,12,14])):
                 folder = root/mode
                 folder.mkdir()
                 (folder/"metrics.json").write_text(json.dumps(dict(
@@ -179,7 +203,16 @@ class TestSparse(unittest.TestCase):
                 (folder/"perf.json").write_text(json.dumps(dict(
                     denoise_steps_ms=[dict(step=i,duration_ms=ms) for i in (0,1)])))
                 (folder/"activity.csv").write_text("step,active\n1,6\n2,6\n")
-            self.assertEqual(compare(root, videos=False)[1]["speedup"], 2.0)
+            results = compare(root, videos=False)
+            self.assertEqual(len(results), 6)
+            self.assertEqual(results[1]["speedup"], 2.0)
+            self.assertAlmostEqual(results[-1]["speedup_after_first"], 20/14)
+            import csv
+            with (root/"sigma_minus_step.csv").open() as f:
+                differences = list(csv.DictReader(f))
+            self.assertEqual(len(differences), 2)
+            self.assertAlmostEqual(float(differences[0]["delta_denoise_s"]), -.004)
+            self.assertAlmostEqual(float(differences[1]["delta_denoise_s"]), .004)
 
 
 if __name__ == "__main__":

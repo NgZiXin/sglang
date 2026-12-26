@@ -45,4 +45,6 @@ run_case() {
 run_case dense 0
 run_case fixed 0
 run_case middle_step "${MIDDLE_THRESHOLD:-0.063096}"
+run_case middle_sigma "${MIDDLE_THRESHOLD:-0.063096}"
+run_case cfg_step "${CFG_THRESHOLD:-0.158489}"
 run_case cfg_sigma "${CFG_THRESHOLD:-0.158489}"
