@@ -1,0 +1,73 @@
+"""Aggregate completed cases with the dense case as the timing reference."""
+import csv
+import json
+import math
+import sys
+from pathlib import Path
+
+
+def frame_errors(reference, candidate):
+    import numpy as np
+    absolute = squared = count = frames = 0
+    for x, y in zip(reference, candidate, strict=True):
+        if x.shape != y.shape:
+            raise ValueError("Different video dimensions")
+        diff = x.astype(np.float32) - y.astype(np.float32)
+        absolute += np.abs(diff).sum(dtype=np.float64)
+        squared += (diff*diff).sum(dtype=np.float64)
+        count += diff.size
+        frames += 1
+    if not count:
+        raise ValueError("No decoded frames")
+    return dict(frames=frames, rgb_mae=absolute/(255*count),
+                psnr_db=10*math.log10(255**2*count/squared) if squared else math.inf)
+
+
+def compare(root, videos=True):
+    rows = []
+    for mode in ("dense", "fixed", "middle_step", "cfg_sigma"):
+        folder = root/mode
+        if not (folder/"metrics.json").exists():
+            if mode == "dense":
+                raise FileNotFoundError("Dense metrics missing")
+            continue
+        row = json.loads((folder/"metrics.json").read_text())
+        perf = json.loads((folder/"perf.json").read_text())["denoise_steps_ms"]
+        steps = row["steps"]
+        if len(perf) != steps or {r["step"] for r in perf} != set(range(steps)):
+            raise ValueError(f"Missing denoise timings for {mode}")
+        ms = {r["step"]+1: r["duration_ms"] for r in perf}
+        if any(v <= 0 or not math.isfinite(v) for v in ms.values()):
+            raise ValueError("Invalid timing")
+        with (folder/"activity.csv").open() as f:
+            activity = list(csv.DictReader(f))
+        if [int(r["step"]) for r in activity] != list(range(1, steps+1)):
+            raise ValueError("Unexpected step numbers")
+        for r in activity:
+            r["duration_ms"] = ms[int(r["step"])]
+        write(folder/"steps.csv", activity)
+        row["denoise_s"] = sum(ms.values())/1000
+        if mode == "dense":
+            baseline = row["denoise_s"]
+        row["speedup"] = baseline / row["denoise_s"]
+        print("{mode:12} {active_fraction:6.1%} active  {denoise_s:7.2f}s  "
+              "{speedup:5.2f}x  latent rel L1={latent_rel_l1:.4f}".format(**row))
+        if videos:
+            import imageio.v2 as io
+            with io.get_reader(str(root/"dense"/"video.mp4"), "ffmpeg") as reference, \
+                    io.get_reader(str(folder/"video.mp4"), "ffmpeg") as candidate:
+                row.update(frame_errors(reference, candidate))
+        rows.append(row)
+    write(root/"summary.csv", rows)
+    return rows
+
+
+def write(path, rows):
+    with path.open("w", newline="") as f:
+        out = csv.DictWriter(f, fieldnames=list(rows[0]))
+        out.writeheader()
+        out.writerows(rows)
+
+
+if __name__ == "__main__":
+    compare(Path(sys.argv[1]))
