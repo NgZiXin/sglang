@@ -38,7 +38,8 @@ class Model(Tiny):
 
 def simulate(mode, cls=SemCache):
     net = Model()
-    state = cls(mode, torch.linspace(1., 0., 51), 50, .158489, warmup=8, tail=2)
+    opts = dict(max_age=51) if cls is TokenCache else {}
+    state = cls(mode, torch.linspace(1., 0., 51), 50, .158489, warmup=2, tail=2, **opts)
     outputs = []
     with state.install(net, lambda: branch):
         for t in range(50):
@@ -69,17 +70,17 @@ class Tests(unittest.TestCase):
 
     def test_temporal(self):
         state,_ = simulate("motion")
-        self.assertEqual(state.ages[8].tolist(), [1]*6+[0,0]+[1]*4)
-        self.assertEqual(state.ages[17].sum().item(),0)
-        self.assertEqual(len(state.motion_log),40)
+        self.assertEqual(state.ages[2].tolist(), [1]*6+[0,0]+[1]*4)
+        self.assertEqual(state.ages[47].tolist(), [46]*6+[0,0]+[46]*4)
+        self.assertEqual(len(state.motion_log),46)
         self.assertEqual(state.rows[8]["active"],2)
 
     def test_semantics(self):
         s,_ = simulate("cfg_both")
         self.assertEqual([i for i,_ in s.samples], [r["step"] for r in s.rows if r["active"]==12 and r["step"]>1])
-        self.assertEqual([i for i,_,_ in s.threshold_log], list(range(9,49)))
+        self.assertEqual([i for i,_,_ in s.threshold_log], list(range(3,49)))
         self.assertAlmostEqual(float(s.threshold_log[0][2]), .158489*.5, places=6)
-        self.assertEqual(len(s.motion_log),40)
+        self.assertEqual(len(s.motion_log),46)
 
     def test_report(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -95,7 +96,7 @@ class Tests(unittest.TestCase):
                     s.report(folder,write_csv)
                     if s.use_motion:
                         with (folder/"motion.csv").open() as f:
-                            self.assertEqual(len(list(csv.DictReader(f))),240)
+                            self.assertEqual(len(list(csv.DictReader(f))),276)
                     if s.use_psa:
                         self.assertTrue((folder/"thresholds.csv").exists())
                 else:
@@ -103,7 +104,7 @@ class Tests(unittest.TestCase):
                     rows = [dict(step=i+1,active=12) for i in range(50)]
                 stats = diagnostics(folder,rows,ages,(6,1,2))
                 write_csv(folder/"activity.csv",rows)
-                stats.update(mode=mode,steps=50,tokens=12,warmup=8,tail=2,max_age=10,
+                stats.update(mode=mode,steps=50,tokens=12,warmup=2,tail=2,max_age=None,
                              active_fraction=float((ages==0).mean()),latent_rel_l1=0.)
                 (folder/"metrics.json").write_text(json.dumps(stats))
                 perf = [dict(step=i,duration_ms=1) for i in range(50)]

@@ -18,7 +18,7 @@ SEED="${SEED:-42}"
 printf '%s\n' "$PROMPT" > "$ROOT/prompt.txt"
 printf '%s\n' "$SEED" > "$ROOT/seed.txt"
 export TOKEN_CFG=6 SGLANG_CACHE_DIT_ENABLED=false SGLANG_DIFFUSION_CFG_GATE_STEP=1
-export WARMUP=8 TAIL=2 MAX_AGE=10
+export WARMUP=2 TAIL=2
 export MOTION_RATIO="${MOTION_RATIO:-0.20}" PSA_SCALE="${PSA_SCALE:-1.0}"
 THRESHOLD="${CFG_THRESHOLD:-0.158489}"
 # Only a final dense latent is needed during the comparison.

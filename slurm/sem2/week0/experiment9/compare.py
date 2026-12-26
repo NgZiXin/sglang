@@ -67,13 +67,13 @@ def compare(root, videos=True, require_all=True):
             raise ValueError("Unexpected step numbers")
         if any(not 0 <= int(r["active"]) <= row["tokens"] for r in activity):
             raise ValueError(f"Invalid active count for {mode}")
-        if mode != "dense" and (row["warmup"], row["tail"], row["max_age"]) != (8, 2, 10):
+        if mode != "dense" and (row["warmup"], row["tail"], row["max_age"]) != (2, 2, None):
             raise ValueError("Unexpected cache schedule")
         expected = sum(int(r["active"]) for r in activity)/(steps*row["tokens"])
         if not math.isclose(row["active_fraction"], expected):
             raise ValueError("Inconsistent refresh frequency")
         for r in activity:
-            if (int(r["step"]) <= 8 or int(r["step"]) > steps-2) and int(r["active"]) != row["tokens"]:
+            if (int(r["step"]) <= 2 or int(r["step"]) > steps-2) and int(r["active"]) != row["tokens"]:
                 raise ValueError("Incomplete warmup or tail")
             r["duration_ms"] = ms[int(r["step"])]
         write(folder/"steps.csv", activity)

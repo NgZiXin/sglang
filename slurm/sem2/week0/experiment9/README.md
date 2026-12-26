@@ -1,6 +1,6 @@
 # Experiment 9 — SemCache concepts with historical CFG
 
-Run `sbatch generate.sh` from this directory on the cluster. Keep ../experiment4/token_cache.py available. One job runs six generations on a single H100. The defaults repeat Experiment 8's horse prompt, seed 42, Wan2.1 T2V 1.3B, 480 × 832, 81 frames at 16 fps, 50 steps, CFG 6 and flow shift 8. Every cached case has eight dense initial steps, two dense final steps and maximum refresh interval ten. No full transformer blocks are mandatory on adaptive steps.
+Run `sbatch generate.sh` from this directory on the cluster. Keep ../experiment4/token_cache.py available. One job runs six generations on a single H100. The defaults repeat Experiment 8's horse prompt, seed 42, Wan2.1 T2V 1.3B, 480 × 832, 81 frames at 16 fps, 50 steps, CFG 6 and flow shift 8. Every cached case has two dense initial steps and two dense final steps. Steps 3–48 have no age-triggered refreshes. No full transformer blocks are mandatory on adaptive steps.
 
 ## Comparison video layout
 
@@ -9,7 +9,7 @@ Run `sbatch generate.sh` from this directory on the cluster. Keep ../experiment4
 | Dense | Historical CFG | Motion only |
 | CFG + PSA | CFG + motion | CFG + PSA + motion |
 
-Compare cfg_sigma with cfg_psa and cfg_motion with cfg_both for the prompt threshold effect. Compare cfg_sigma with cfg_motion and cfg_psa with cfg_both for motion gating. Motion alone refreshes all tokens of selected frames. The gated CFG variants only refresh selected-frame tokens whose historical error estimate exceeds the threshold. In every variant, the age limit overrides the gate and a singleton decision promotes a second token for Wan.
+Compare cfg_sigma with cfg_psa and cfg_motion with cfg_both for the prompt threshold effect. Compare cfg_sigma with cfg_motion and cfg_psa with cfg_both for motion gating. Motion alone refreshes all tokens of selected frames. The gated CFG variants only refresh selected-frame tokens whose historical error estimate exceeds the threshold. In every variant, a singleton decision promotes the next token cyclically for Wan, independently of age.
 
 ## Adaptation of the supplied SemCache paper
 
@@ -25,7 +25,7 @@ The paper's Eq. 8 uses a current output unavailable for skipped tokens. This exp
 The log prints the run directory under `$SCRATCH/sglang/outputs/sem2/week0/experiment9`. Inspect comparison.mp4 for rider and leg artifacts, then the originals. summary.csv reports timing, error, refresh dispersion and ages. Use speedup_after_first to reduce initialization bias. Generation keeps a temporary dense reference latent and removes it on exit. No NPZ files are saved.
 
 - psa.csv records full-step samples. thresholds.csv shows the actual threshold and running semantic score on adaptive steps.
-- motion.csv gives per-step, per-frame score, cutoff and eligibility. Join with frame_activity.csv by step and frame. A gated-out frame can still refresh due to age or singleton promotion. Check promoted in steps.csv.
+- motion.csv gives per-step, per-frame score, cutoff and eligibility. Join with frame_activity.csv by step and frame. A gated-out frame can still refresh due to singleton promotion or a forced warmup or tail step. Check promoted in steps.csv.
 - heatmap.png and spatial.csv give refresh counts across the 21 latent frames. Read the sheet left to right, seven frames per row. Blue is zero refreshes and red is 50. ages.csv counts token-steps at each age after the refresh decision.
 
 Run `python -B test_sem.py -v` with CPU PyTorch, NumPy, Pillow, imageio and imageio-ffmpeg for synthetic verification. Rebuild a completed report with `python compare.py /path/to/job_folder`.

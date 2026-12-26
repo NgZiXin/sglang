@@ -20,7 +20,7 @@ def write_csv(path, rows):
 def diagnostics(folder, rows, ages, grid):
     import imageio.v2 as io
     steps, n = ages.shape
-    if ages.min() < 0 or ages.max() >= int(os.getenv("MAX_AGE", "10")):
+    if ages.min() < 0 or ages.max() >= steps:
         raise ValueError("Invalid post-refresh age")
     for row, age in zip(rows, ages, strict=True):
         if row["active"] != int((age == 0).sum()):
@@ -95,7 +95,6 @@ def install():
                                float(os.environ["TOKEN_THRESHOLD"]),
                                interval=2, ratio=float(os.environ["MOTION_RATIO"]),
                                sm=float(os.environ["PSA_SCALE"]),
-                               max_age=int(os.environ["MAX_AGE"]),
                                warmup=int(os.environ["WARMUP"]),
                                tail=int(os.environ["TAIL"]),
                                guidance=float(os.environ["TOKEN_CFG"]))

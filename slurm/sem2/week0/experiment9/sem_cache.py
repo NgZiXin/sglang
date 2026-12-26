@@ -45,6 +45,7 @@ class SemCache(TokenCache):
         if mode not in MODES or not 0 < ratio < 1 or not math.isfinite(sm) or sm <= 0:
             raise ValueError("Invalid SemCache configuration")
         super().__init__("fixed" if mode == "motion" else "cfg_sigma", *args, **kwargs)
+        self.max_age = None  # No expiration. Only the initial forced step uses base select.
         self.policy, self.ratio, self.sm = mode, ratio, sm
         self.use_psa = mode in ("cfg_psa","cfg_both")
         self.use_motion = mode in ("motion","cfg_motion","cfg_both")
@@ -76,7 +77,7 @@ class SemCache(TokenCache):
             self.xsum = self.ysum = None
 
     def select(self, x):
-        if self.t == 0 or self.policy == "cfg_sigma":
+        if self.t == 0:
             super().select(x)
         else:
             if x.shape[1] != self.n or self.t >= self.steps:
@@ -107,9 +108,9 @@ class SemCache(TokenCache):
                     mask = self.rate*self.elapsed > threshold
                     if gate is not None:
                         mask = mask & gate
-                ids = (mask | (self.age >= self.max_age)).nonzero().flatten()
+                ids = mask.nonzero().flatten()
                 if ids.numel() == 1:
-                    extra = self.age.index_fill(0, ids, -1).argmax().view(1)
+                    extra = (ids + 1) % self.n
                     ids = torch.cat((ids, extra)).sort().values
                     promoted = True
                 if ids.numel() < self.n:
