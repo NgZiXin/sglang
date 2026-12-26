@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Experiment 11 · Token demand</title>
+<style>
+body{max-width:1100px;margin:4vh auto;padding:0 20px;background:#f5f6f8;color:#172538;font:16px system-ui}
+h1{font-size:30px;letter-spacing:-1px;margin:6px 0}small{font-weight:bold;letter-spacing:.1em;color:#126553}
+p{line-height:1.55}section{background:white;border:1px solid #d7dee5;border-radius:12px;padding:18px;margin-top:18px}
+form{display:flex;gap:15px;flex-wrap:wrap}label{display:grid;gap:6px;font-size:14px;font-weight:600}
+select{font:inherit;padding:8px;border:1px solid #aebace;background:white;color:inherit;border-radius:5px}
+svg{width:100%;font:14px system-ui;overflow:visible}#legend{display:flex;flex-wrap:wrap;gap:18px;font-weight:600}
+#score{font-variant-numeric:tabular-nums;font-size:18px}
+</style>
+<small>EXPERIMENT 11 · WAN 2.1</small>
+<h1>How many tokens need a refresh?</h1>
+<p>Horse galloping across an open field. Compare predicted budgets with measured one-step residual reuse demand. Each fit uses earlier steps from this same trajectory.</p>
+<section><form>
+<label>Error tolerance<select id="tol"></select></label>
+<label>Predictor<select id="method"></select></label>
+</form>
+<p id="score"></p><div id="legend"></div>
+<svg viewBox="0 0 980 375" role="img" aria-label="Token refresh fraction by denoising step"></svg>
+</section>
+<p>Scoring covers steps 11–48 after eight observations. The reference is the running mean, or the first predictor in a combined model. Positive gain means lower mean absolute error in percentage points. Hover over a point for details.</p>
+<script>
+const data=__DATA__;
+const $=id=>document.getElementById(id);
+function options(id,values,selected){
+ for(const value of values) $(id).add(new Option(value,value,false,value===selected));
+ $(id).onchange=draw;
+}
+options("tol",[...new Set(data.map(r=>r.tolerance))],.1);
+options("method",Object.keys(data[0]).slice(3),"step+mod");
+const svg=document.querySelector("svg");
+function add(tag,attrs,txt){
+ const e=document.createElementNS("http://www.w3.org/2000/svg",tag);
+ for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);
+ if(txt)e.textContent=txt;svg.append(e);return e;
+}
+function draw(){
+ const rows=data.filter(r=>r.tolerance===+$("tol").value);
+ const m=$("method").value,b=m.includes("+")?m.split("+")[0]:"constant";
+ const scored=rows.filter(r=>r.constant!==null);
+ const mae=k=>100*scored.reduce((v,r)=>v+Math.abs(r[k]-r.oracle),0)/scored.length;
+ $("score").textContent="Budget MAE  "+mae(m).toFixed(2)+" pp    ·    Gain over reference  "+(mae(b)-mae(m)).toFixed(2)+" pp";
+ svg.replaceChildren();$("legend").replaceChildren();
+ const x=t=>60+(t-1)*18.4,y=v=>318-v*290;
+ for(let i=0;i<=4;i++){
+  const yy=y(i/4);add("line",{x1:60,y1:yy,x2:962,y2:yy,stroke:"#e1e7ef"});
+  add("text",{x:50,y:yy+5,"text-anchor":"end"},25*i+"%");
+ }
+ for(let i=5;i<=50;i+=5)add("text",{x:x(i),y:342,"text-anchor":"middle"},String(i));
+ add("text",{x:510,y:370,"text-anchor":"middle"},"Denoising step");
+ for(const [key,color] of new Map([["oracle","#182638"],[b,"#b4621c"],[m,"#007c73"]])){
+  let label=document.createElement("span");label.style.color=color;label.textContent="● "+key;$("legend").append(label);
+  add("polyline",{points:rows.filter(r=>r[key]!==null).map(r=>x(r.denoise_step)+","+y(r[key])).join(" "),fill:"none",stroke:color,"stroke-width":2.6});
+  for(const r of rows){if(r[key]===null)continue;
+   const dot=add("circle",{cx:x(r.denoise_step),cy:y(r[key]),r:3,fill:color});
+   const tip=add("title",{},key+" · step "+r.denoise_step+" · "+(100*r[key]).toFixed(2)+"%");dot.append(tip);
+  }
+ }
+}
+draw();
+</script>
