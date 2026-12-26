@@ -4,7 +4,7 @@
 #SBATCH --gpus=h100-96
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
-#SBATCH --time=03:30:00
+#SBATCH --time=01:00:00
 #SBATCH --output=wan-velocity-%j.out
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"

@@ -44,7 +44,6 @@ def montage(root):
 
 
 def compare(root, videos=True, require_all=True):
-    matches = json.loads((root/"selected.json").read_text())
     rows = []
     for mode in CASES:
         folder = root/mode
@@ -78,8 +77,6 @@ def compare(root, videos=True, require_all=True):
                 raise ValueError("Incomplete warmup or tail")
             r["duration_ms"] = ms[int(r["step"])]
         write(folder/"steps.csv", activity)
-        row["matched"] = matches[mode]["matched"]
-        row["gap_pp"] = matches[mode]["gap_pp"]
         row["first_step_s"] = ms[1]/1000
         row["after_first_s"] = sum(v for i, v in ms.items() if i > 1)/1000
         row["denoise_s"] = sum(ms.values())/1000

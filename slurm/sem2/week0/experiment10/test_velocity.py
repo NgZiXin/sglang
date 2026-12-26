@@ -11,7 +11,7 @@ import torch
 from compare import CASES
 from generate import diagnostics, write_csv
 from signals import report
-from sweep import sweep, search
+from sweep import sweep
 from velocity import VelocityCache, TokenCache, velocity_change, VELOCITY
 from test_sparse import Tiny
 
@@ -94,9 +94,6 @@ class Tests(unittest.TestCase):
         samples[1:] = 0
         self.assertEqual(before,first())
 
-    def test_search(self):
-        self.assertAlmostEqual(search(lambda t:dict(active_fraction=1/(1+t)),.15)["active_fraction"],.4,delta=.01)
-
     def test_launch(self):
         import sweep as driver
         with patch("sweep.subprocess.run") as run, tempfile.TemporaryDirectory() as tmp:
@@ -107,8 +104,10 @@ class Tests(unittest.TestCase):
             self.assertTrue(Path(run.call_args.args[0][1]).exists())
 
     def test_suite(self):
+        calls = []
         def fake(folder,mode,w,threshold,ref):
-            j = 0 if mode=="probe" else CASES.index(mode)
+            calls.append((mode,threshold))
+            j = CASES.index(mode)
             ages = np.zeros((50,6),np.int16)
             if j:
                 for i in range(2,48):
@@ -131,6 +130,9 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sweep(root,root/"ref.npy",fake)
+            self.assertEqual(calls, [(m,0. if m=="dense" else .158489) for m in CASES])
+            self.assertFalse((root/"trials").exists())
+            self.assertFalse((root/"probe").exists())
             self.assertEqual(len((root/"summary.csv").read_text().splitlines()),7)
             with io.get_reader(str(root/"comparison.mp4"),"ffmpeg") as reader:
                 self.assertEqual(sum(1 for _ in reader),81)
