@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from policy import WARMUP
 from time_cache import TimeCache
 
 
@@ -92,7 +93,7 @@ def install():
                      empty_steps=sum(r["active"] == 0 for r in rows),
                      latent_mae=float(diff.mean()),
                      latent_rel_l1=float(diff.mean()/max(np.abs(baseline).mean(), 1e-8)))
-        stats["adaptive_fraction"] = float(np.mean([r["fraction"] for r in rows[2:-2]]))
+        stats["adaptive_fraction"] = float(np.mean([r["fraction"] for r in rows[WARMUP:-2]]))
         write_csv(folder/"activity.csv", rows)
         (folder/"metrics.json").write_text(json.dumps(stats, indent=2, allow_nan=False))
         print(stats, flush=True)

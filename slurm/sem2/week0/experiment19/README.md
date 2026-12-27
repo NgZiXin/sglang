@@ -19,8 +19,8 @@ magnitude. The poly columns apply the corresponding Wan 1.3B polynomial from
 configs/sample/wan.py (use_ret_steps false for e and true for e0).
 Step 1 has no previous value. The negative e polynomial at step 50 is unused.
 
-Steps 1–2 and 49–50 always refresh all tokens. Otherwise refresh
+Steps 1–4 and 49–50 always refresh all tokens. Otherwise refresh
 round(N * min(1, alpha * signal)) using the single-step signal and scale in
-policy.py. All three schedules average 34.82% including forced steps.
+policy.py. All three schedules average 46.00% including forced steps.
 Experiment 4 ranks tokens by historical CFG error rate times sigma distance
 since last refresh. No maximum age or accumulated signal.

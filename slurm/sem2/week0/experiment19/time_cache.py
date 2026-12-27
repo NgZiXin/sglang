@@ -6,7 +6,7 @@ import sys
 
 import torch
 
-from policy import POLICIES
+from policy import POLICIES, WARMUP
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "experiment4"))
 from token_cache import TokenCache
@@ -15,7 +15,7 @@ from token_cache import TokenCache
 class TimeCache(TokenCache):
     def __init__(self, sigmas, timesteps, mode="raw_e"):
         column, self.alpha = POLICIES[mode]
-        super().__init__("cfg_sigma", sigmas, 50, threshold=0., warmup=2, tail=2, guidance=6.)
+        super().__init__("cfg_sigma", sigmas, 50, threshold=0., warmup=WARMUP, tail=2, guidance=6.)
         self.max_age = None
         with Path(__file__).with_name("schedule.txt").open() as f:
             schedule = list(csv.DictReader(f))
@@ -24,7 +24,7 @@ class TimeCache(TokenCache):
                 or [int(r["step"]) for r in schedule] != list(range(1, 51))):
             raise ValueError("Schedule requires the original 50-step Wan grid with shift 8")
         self.delta = [None] + [float(r[column]) for r in schedule[1:]]
-        if not all(math.isfinite(v) and v >= 0 for v in self.delta[2:-2]):
+        if not all(math.isfinite(v) and v >= 0 for v in self.delta[WARMUP:-2]):
             raise ValueError("Invalid timestep embedding drift")
 
     def select(self, x):

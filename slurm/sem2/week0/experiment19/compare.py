@@ -23,7 +23,7 @@ def frame_errors(reference, candidate):
                 psnr_db=10*math.log10(255**2*count/squared) if squared else math.inf)
 
 
-from policy import POLICIES
+from policy import POLICIES, WARMUP
 
 CASES = ("dense", *POLICIES)
 
@@ -75,7 +75,7 @@ def compare(root, videos=True, require_all=True):
             raise ValueError("Unexpected step numbers")
         if any(not 0 <= int(r["active"]) <= row["tokens"] for r in activity):
             raise ValueError(f"Invalid active count for {mode}")
-        if mode != "dense" and (row["warmup"], row["tail"], row["max_age"]) != (2, 2, None):
+        if mode != "dense" and (row["warmup"], row["tail"], row["max_age"]) != (WARMUP, 2, None):
             raise ValueError("Unexpected cache schedule")
         if (steps, row["tokens"]) != (50, 32760):
             raise ValueError("Unexpected video configuration")
@@ -86,14 +86,14 @@ def compare(root, videos=True, require_all=True):
             with (root/"schedule.txt").open() as f:
                 for r, signal in zip(activity, csv.DictReader(f), strict=True):
                     t = int(r["step"])
-                    ratio = 1 if t <= 2 or t > 48 else min(1., row["alpha"]*float(signal[column]))
+                    ratio = 1 if t <= WARMUP or t > 48 else min(1., row["alpha"]*float(signal[column]))
                     if int(r["active"]) != round(ratio*row["tokens"]):
                         raise ValueError(f"Allocation mismatch at step {t}")
         expected = sum(int(r["active"]) for r in activity)/(steps*row["tokens"])
         if not math.isclose(row["active_fraction"], expected):
             raise ValueError("Inconsistent refresh frequency")
         for r in activity:
-            if (int(r["step"]) <= 2 or int(r["step"]) > steps-2) and int(r["active"]) != row["tokens"]:
+            if (int(r["step"]) <= WARMUP or int(r["step"]) > steps-2) and int(r["active"]) != row["tokens"]:
                 raise ValueError("Incomplete warmup or tail")
             r["duration_ms"] = ms[int(r["step"])]
         write(folder/"steps.csv", activity)
