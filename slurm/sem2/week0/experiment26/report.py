@@ -39,5 +39,38 @@ def report(root):
     print(f"Refreshed {stats['active_fraction']:.2%} of tokens. Denoising took {sum(ms.values())/1000:.2f}s.")
 
 
+def summarize(root):
+    results = []
+    for case in ("horse", "harp", "street"):
+        for alpha in ("0.5", "1"):
+            folder = root / case / ("alpha_" + alpha)
+            stats = json.loads((folder / "metrics.json").read_text())
+            prompt = (folder / "prompt.txt").read_text().strip()
+            seed = int((folder / "seed.txt").read_text())
+            if stats["alpha"] != float(alpha) or seed != 42:
+                raise ValueError(f"Unexpected sweep settings in {folder}")
+            if alpha == "0.5":
+                first_prompt = prompt
+            elif prompt != first_prompt:
+                raise ValueError(f"Mismatched prompt in {folder}")
+            with (folder / "steps.csv").open() as fp:
+                rows = list(csv.DictReader(fp))
+            if len(rows) != 50:
+                raise ValueError(f"Incomplete generation in {folder}")
+            results.append(dict(case=case, prompt=prompt, seed=seed, **stats,
+                                denoise_s=sum(float(r["duration_ms"]) for r in rows)/1000,
+                                video=f"{case}/alpha_{alpha}/video.mp4"))
+    with (root / "summary.csv").open("w", newline="") as fp:
+        writer = csv.DictWriter(fp, fieldnames=list(results[0]))
+        writer.writeheader()
+        writer.writerows(results)
+    for row in results:
+        print(f"{row['case']:6} alpha={row['alpha']}  {row['active_fraction']:.2%} refreshed"
+              f"  {row['denoise_s']:.2f}s")
+
+
 if __name__ == "__main__":
-    report(Path(sys.argv[1]))
+    if sys.argv[1] == "--sweep":
+        summarize(Path(sys.argv[2]))
+    else:
+        report(Path(sys.argv[1]))

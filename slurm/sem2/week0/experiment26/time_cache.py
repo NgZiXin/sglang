@@ -10,11 +10,16 @@ sys.path.append(str(Path(__file__).resolve().parents[1] / "experiment4"))
 from token_cache import TokenCache
 
 WARMUP, TAIL, STEPS = 4, 2, 50
-LAMBDA = 0.023
+# One lambda per exponent, matched across the three seed-42 dense replays.
+SCALES = {0.5: 0.023, 1.0: 0.0047958}
 
 
 class TimeCache(TokenCache):
-    def __init__(self, sigmas, timesteps):
+    def __init__(self, sigmas, timesteps, alpha=0.5):
+        if alpha not in SCALES:
+            raise ValueError("Expected alpha 0.5 or 1")
+        self.alpha = alpha
+        self.lambda_value = SCALES[alpha]
         # The shared engine requires an integer age guard. STEPS is unreachable
         # after the warmup, so only the score determines adaptive refreshes.
         super().__init__("cfg_sigma", sigmas, STEPS, threshold=0., max_age=STEPS,
@@ -31,7 +36,7 @@ class TimeCache(TokenCache):
             p = float(rows[t]["e_poly"])
             if not math.isfinite(p) or p <= 0:
                 raise ValueError(f"Invalid polynomial at step {t+1}")
-            self.thresholds[t] = LAMBDA / math.sqrt(p)
+            self.thresholds[t] = self.lambda_value / (p ** self.alpha)
         self.selected = []
         self.priorities = []
 

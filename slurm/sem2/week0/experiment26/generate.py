@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from time_cache import LAMBDA, STEPS, TimeCache
+from time_cache import STEPS, TimeCache
 
 
 def write_csv(path, rows):
@@ -52,7 +52,8 @@ def install():
         folder = Path(os.environ["TOKEN_RUN"])
         if tuple(batch.latents.shape[2:]) != (21, 60, 104) or batch.num_inference_steps != STEPS:
             raise ValueError("Expected 81 frames at 480 x 832 with 50 steps")
-        state = TimeCache(batch.scheduler.sigmas, batch.timesteps)
+        state = TimeCache(batch.scheduler.sigmas, batch.timesteps,
+                          alpha=float(os.environ.get("TOKEN_ALPHA", "0.5")))
         torch.cuda.reset_peak_memory_stats()
         with state.install(stage.transformer, lambda: "uncond" if batch.is_cfg_negative else "cond"):
             result = original(stage, batch, server_args)
@@ -71,8 +72,9 @@ def install():
                 raise RuntimeError(f"Incorrect refresh mask at step {row['step']}")
         for key, data in (("priority", scores), ("selected", masks)):
             np.save(folder / (key + ".npy"), data.reshape(STEPS,21,30,52), allow_pickle=False)
-        stats = dict(mode="historical_cfg_sqrt_poly", steps=STEPS, tokens=state.n,
-                     lambda_value=LAMBDA, peak_allocated_gib=peak, warmup=state.warmup,
+        mode = "historical_cfg_sqrt_poly" if state.alpha == 0.5 else "historical_cfg_poly"
+        stats = dict(mode=mode, steps=STEPS, tokens=state.n, alpha=state.alpha,
+                     lambda_value=state.lambda_value, peak_allocated_gib=peak, warmup=state.warmup,
                      tail=state.tail, max_age=None, active_fraction=float(masks.mean()),
                      adaptive_fraction=float(masks[state.warmup:-state.tail].mean()),
                      full_steps=int(masks.all(axis=1).sum()), empty_steps=int((~masks.any(axis=1)).sum()))

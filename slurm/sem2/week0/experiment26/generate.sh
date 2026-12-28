@@ -9,9 +9,16 @@
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/week0/experiment26"
-setup_sglang_env
+if [[ -z "${TOKEN_SWEEP_ROOT:-}" ]]; then
+  setup_sglang_env
+fi
 SCRIPT_DIR="$REPO_DIR/slurm/sem2/week0/experiment26"
 CASE_NAME="${1:-horse}"
+export TOKEN_ALPHA="${2:-0.5}"
+case "$TOKEN_ALPHA" in
+  0.5|1) ;;
+  *) echo "Expected alpha 0.5 or 1" >&2; exit 2 ;;
+esac
 case "$CASE_NAME" in
   horse|harp|street) ;;
   *) echo "Expected horse, harp or street" >&2; exit 2 ;;
@@ -19,7 +26,12 @@ esac
 PROMPT=$(awk -F $'\t' -v key="$CASE_NAME" '$1 == key {print $2}' "$REPO_DIR/slurm/sem2/week0/experiment12/prompts.tsv")
 test -n "$PROMPT"
 SEED=42
-TOKEN_RUN=$(mktemp -d "$OUTPUT_DIR/${SLURM_JOB_ID:-manual}_${CASE_NAME}_XXXXXX")
+if [[ -n "${TOKEN_SWEEP_ROOT:-}" ]]; then
+  TOKEN_RUN="$TOKEN_SWEEP_ROOT/$CASE_NAME/alpha_$TOKEN_ALPHA"
+  mkdir "$TOKEN_RUN"
+else
+  TOKEN_RUN=$(mktemp -d "$OUTPUT_DIR/${SLURM_JOB_ID:-manual}_${CASE_NAME}_alpha_${TOKEN_ALPHA}_XXXXXX")
+fi
 export TOKEN_RUN SGLANG_CACHE_DIT_ENABLED=false SGLANG_DIFFUSION_CFG_GATE_STEP=1
 export TOKEN_CFG=6
 echo "Results in $TOKEN_RUN"
