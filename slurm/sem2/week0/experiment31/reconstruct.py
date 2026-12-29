@@ -1,4 +1,4 @@
-"""Wan 2.1 sparse queries with per-layer residual reconstruction of skipped KV."""
+"""Wan 2.1 sparse queries with two sources for skipped KV projections."""
 import sys
 from pathlib import Path
 
@@ -34,7 +34,10 @@ def project(block, x, temb, rope):
 
 
 class ReconstructedCache(TimeCache):
-    def __init__(self, sigmas, timesteps):
+    def __init__(self, sigmas, timesteps, policy="residual"):
+        if policy not in ("residual", "kv_only", "block_output"):
+            raise ValueError(policy)
+        self.policy = policy
         super().__init__(sigmas, timesteps, alpha=0.5)
         self.reconstructed = 0
 
@@ -56,19 +59,42 @@ class ReconstructedCache(TimeCache):
         block = original.__self__
 
         def run(x, context, temb, freqs, rope_cos_sin_cache=None):
-            # Use the shared engine's per-attention, per-branch storage for
-            # input residuals instead of retaining K and V across steps.
+            # Block i's input is block i-1's output. Store it once per CFG
+            # branch, either directly or as a residual from the patch embedding.
             key = (block.attn1, self.branch)
             if first:
                 self.kv[key] = None  # The first layer has zero input residual.
             elif self.ids is None:
-                self.kv[key] = x - self.raw
+                self.kv[key] = x - self.raw if self.policy == "residual" else x.clone()
             else:
-                self.kv[key].index_copy_(1, self.ids, x - self.active_input)
+                value = x - self.active_input if self.policy == "residual" else x
+                self.kv[key].index_copy_(1, self.ids, value)
             self.block, self.temb = block, temb
             return original(x, context, temb, freqs, rope_cos_sin_cache=rope_cos_sin_cache)
 
         return super().wrap(run, first, final, branch)
+
+    def merge(self, out):
+        if self.policy != "block_output":
+            return super().merge(out)
+        # The shared engine clears this per-branch store when the run ends.
+        # Here it contains absolute final-block outputs, including the skip path.
+        cache = self.residual.get(self.branch)
+        if cache is None:
+            if self.ids is not None:
+                raise RuntimeError("Expected a dense first step")
+            self.residual[self.branch] = out.clone()
+            return out
+        if not self.active:
+            return cache.clone()
+        # Compare fresh and reused outputs under the same current output head.
+        # Snapshot before overwriting, including on full refreshes.
+        self.probe = self.take(cache).clone()
+        if self.ids is None:
+            cache.copy_(out)
+            return out
+        cache.index_copy_(1, self.ids, out)
+        return cache.clone()
 
     def attention(self, module, args):
         if self.ids is None:
@@ -76,10 +102,11 @@ class ReconstructedCache(TimeCache):
         q, k, v = args
         if self.block.attn1 is not module or q.shape[1] != self.active:
             raise RuntimeError("Unexpected sparse attention")
-        residual = self.kv[module, self.branch]
+        saved = self.kv[module, self.branch]
         x = self.skip_input
-        if residual is not None:
-            x = x + residual.index_select(1, self.skip)
+        if saved is not None:
+            previous = saved.index_select(1, self.skip)
+            x = x + previous if self.policy == "residual" else previous
         sk, sv = project(self.block, x, self.temb, self.skip_rope)
 
         def combine(active, skipped):

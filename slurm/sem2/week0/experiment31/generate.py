@@ -52,7 +52,8 @@ def install():
         folder = Path(os.environ["TOKEN_RUN"])
         if tuple(batch.latents.shape[2:]) != (21, 60, 104) or batch.num_inference_steps != STEPS:
             raise ValueError("Expected 81 frames at 480 x 832 with 50 steps")
-        state = ReconstructedCache(batch.scheduler.sigmas, batch.timesteps)
+        policy = os.environ.get("TOKEN_KV_MODE", "block_output")
+        state = ReconstructedCache(batch.scheduler.sigmas, batch.timesteps, policy)
         torch.cuda.reset_peak_memory_stats()
         with state.install(stage.transformer, lambda: "uncond" if batch.is_cfg_negative else "cond"):
             result = original(stage, batch, server_args)
@@ -75,8 +76,9 @@ def install():
             state.n - r["active"] for r in state.rows if r["active"])
         if state.reconstructed != expected_pairs:
             raise RuntimeError("Missing reconstructed KV projections")
-        mode = "residual_reconstructed_kv"
-        stats = dict(mode=mode, reconstructed_token_layers=state.reconstructed, steps=STEPS, tokens=state.n, alpha=state.alpha,
+        mode = {"residual": "residual_reconstructed_kv", "kv_only": "cached_block_input_kv",
+                "block_output": "astraea_style_block_output"}[policy]
+        stats = dict(mode=mode, kv_policy=policy, reconstructed_token_layers=state.reconstructed, steps=STEPS, tokens=state.n, alpha=state.alpha,
                      lambda_value=state.lambda_value, peak_allocated_gib=peak, warmup=state.warmup,
                      tail=state.tail, max_age=None, active_fraction=float(masks.mean()),
                      adaptive_fraction=float(masks[state.warmup:-state.tail].mean()),

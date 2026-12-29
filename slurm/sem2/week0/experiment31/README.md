@@ -1,31 +1,36 @@
-# Experiment 31 — Residual-reconstructed KV
+# Experiment 31 — Cached block outputs versus residual reconstruction
 
 Run `sbatch slurm/sem2/week0/experiment31/generate.sh` from the checkout root.
 One H100 job generates Street, seed 42. Keep experiments 4, 12 and 26 alongside
-this directory. Compare with Experiment 26 Street alpha 0.5.
+this directory. Each run uses its own output folder.
 
-The same absolute historical CFG policy runs live (lambda 0.023, alpha 0.5,
-sigma distance, dense steps 1–4 and 49–50). No dynamic full-refresh rule.
-Selection can diverge from Experiment 26 as reconstructed attention changes
-the outputs and historical scores.
+| Optional argument | Inputs used for skipped KV in blocks 2–30 | Skipped final block output |
+|---|---|---|
+| block_output (default) | Previous block's cached output | Cached directly |
+| kv_only | Previous block's cached output | Current patch embedding plus cached residual |
+| residual (original) | Current patch embedding plus cached input residual | Current patch embedding plus cached residual |
 
-Each branch stores the input to every block minus the current patch embedding
-at the token's last refresh. Block 1 has zero residual. For skipped positions,
-add the saved residual to today's patch embedding, apply that block's current
-normalization and timestep modulation, project K and V, normalize K and apply
-RoPE at the original position. Merge with the active K and V before attention.
-Only refreshed tokens update stored residuals. With no active queries, the whole
-block stack is skipped. The final output uses Experiment 26's residual merge.
+The default adapts the block-output caching and sparse query pattern in
+[Astraea section 3.2](https://arxiv.org/html/2506.05096v1). It retains our
+historical CFG policy and one shared active set across layers. Astraea's LSE
+score, skip penalty, budget search and custom kernels are outside this test.
 
-Each sparse step with active queries now projects KV for every position.
-Only active positions run query projection, attention queries, cross-attention
-and FFNs. Do not infer runtime from the token fraction alone. The intermediate
-residuals are approximate, especially in deeper layers.
+All variants use the current patch embedding at block 1. For steps with active
+queries, every layer projects K and V at all positions with current modulation
+and RoPE. Only active positions run Q, attention queries, cross-attention and
+FFN. For skipped tokens the input of block i is fetched at block i rather
+than materializing a full sequence between every block. Only active entries
+are updated. An empty query set bypasses the stack.
 
-Inspect video.mp4, metrics.json, steps.csv, selected.npy, priority.npy and
-refresh.svg under the Experiment 31 scratch directory. Check steps 9–15 and
-total denoising time against Experiment 26. The reconstructed_token_layers
-counter includes both guidance branches.
+Historical CFG compares a fresh output against the corresponding reuse path
+using today's output head. The score can change with the cache policy, so
+masks may diverge. All modes use sigma distance, lambda 0.023, alpha 0.5,
+dense steps 1–4 and 49–50, and no age or periodic override.
 
-Run `python -B -m unittest -v test_reconstruct` here for a CPU model check.
-It substitutes a position-dependent operation for the CUDA rotary kernel.
+Compare video.mp4 against dense and check denoising time, active_fraction,
+peak_allocated_gib and steps.csv against the original residual run.
+Use `sbatch slurm/sem2/week0/experiment31/generate.sh kv_only` to isolate
+intermediate KV changes. Append `residual` instead to rerun the original.
+
+Run `python -B -m unittest -v test_reconstruct` here for CPU checks of all
+three policies with a position-dependent substitute for CUDA RoPE.

@@ -38,7 +38,8 @@ class Layer(nn.Module):
         h = x*(1+temb[:,1:2])+temb[:,:1]
         k = h + rope_cos_sin_cache
         a = self.attn1(x.unsqueeze(2), k.unsqueeze(2), (2*h).unsqueeze(2))
-        return x + context*.2 + a.flatten(2)*.05
+        self.last_output = x + context*.2 + a.flatten(2)*.05
+        return self.last_output
 
 
 class WanLike(Tiny):
@@ -54,12 +55,18 @@ class WanLike(Tiny):
 class TestReconstruction(unittest.TestCase):
     @patch("reconstruct.rotated_keys", side_effect=lambda k,r: k+r[None,:,None,:])
     def test_multistep(self, rotate):
+        for policy in ("residual", "kv_only", "block_output"):
+            with self.subTest(policy=policy):
+                self.check_policy(policy)
+        self.assertTrue(rotate.called)
+
+    def check_policy(self, policy):
         with (Path(__file__).resolve().parents[1]/"experiment26/schedule.txt").open() as f:
             grid = [int(r["timestep"]) for r in csv.DictReader(f)]
-        state = ReconstructedCache(torch.tensor(grid)/1000, grid)
+        state = ReconstructedCache(torch.tensor(grid)/1000, grid, policy)
         model = WanLike()
         model.blocks = nn.ModuleList([Layer(), Layer(), Layer()])
-        stored = {}
+        stored, final = {}, {}
         expected = 0
         pos = torch.arange(6.).view(-1,1)
         rope = torch.cat([pos,-pos],-1)
@@ -75,6 +82,23 @@ class TestReconstruction(unittest.TestCase):
                 for branch in ("cond","uncond"):
                     output = model(x, branch == "uncond")
                     self.assertTrue(torch.isfinite(output).all())
+                    if branch in final:
+                        prev_x, prev_out = final[branch]
+                        if ids:
+                            # Check that the historical CFG probe scores the
+                            # same reuse path that skipped tokens actually use.
+                            stale = prev_out if policy == "block_output" else x + (prev_out - prev_x)
+                            if branch == "cond":
+                                delta = output[:,idx] - (stale[:,idx]*3+1)*2
+                                torch.testing.assert_close(state.pending[branch], delta)
+                    else:
+                        prev_x, prev_out = x.clone(), torch.zeros_like(x)
+                    if ids:
+                        prev_x[:,idx] = x[:,idx]
+                        prev_out[:,idx] = model.blocks[-1].last_output
+                    final[branch] = prev_x, prev_out
+                    merged = prev_out if policy == "block_output" else x + (prev_out - prev_x)
+                    torch.testing.assert_close(output, (merged*3+1)*2)
                     if not ids:
                         continue
                     for layer in model.blocks:
@@ -82,14 +106,20 @@ class TestReconstruction(unittest.TestCase):
                         key = layer,branch
                         if key not in stored:
                             stored[key] = torch.zeros_like(x)
-                        full = x + stored[key]
+                        if layer is model.blocks[0]:
+                            full = x.clone()
+                        elif policy == "residual":
+                            full = x + stored[key]
+                        else:
+                            full = stored[key].clone()
                         full[:,idx] = layer.last_input
-                        stored[key][:,idx] = layer.last_input - x[:,idx]
+                        stored[key][:,idx] = (layer.last_input - x[:,idx] if policy == "residual"
+                                              else layer.last_input)
                         h = full*(1+x[:,1:2])+x[:,:1]
                         q,k,v = layer.attn1.seen
                         self.assertEqual(q.shape[1],len(ids))
                         torch.testing.assert_close(k.squeeze(2),h+rope)
                         torch.testing.assert_close(v.squeeze(2),2*h)
         self.assertEqual(state.reconstructed,expected)
-        self.assertTrue(rotate.called)
+        self.assertFalse(state.residual)
         self.assertFalse(state.kv)
