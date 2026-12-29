@@ -70,6 +70,11 @@ def interventions(error, anchor, step):
             yield name + '_matched', mask, shared
 
 
+def as_numpy(x):
+    # AMP can return BF16 even for a dot product of FP32 inputs.
+    return x.detach().float().cpu().numpy()
+
+
 def token_l1(x):
     return x.float().abs().flatten(2).mean(-1)[0]
 
@@ -179,7 +184,7 @@ class Probe:
 
     def measure(self, model, anchor, step):
         error = guided_error(*(self.pending[b]['changes'][anchor] for b in ('cond','uncond')))
-        groups = list(interventions(error.cpu().numpy(), anchor, step))
+        groups = list(interventions(as_numpy(error), anchor, step))
         sources, queries = [torch.as_tensor(np.stack(masks), device=error.device)
                             for masks in zip(*[g[1:] for g in groups])]
         weights = sources.float() / sources.sum(1, keepdim=True)
@@ -196,30 +201,31 @@ class Probe:
                 if anchor == ANCHORS[0] and step == anchor + 1:
                     torch.testing.assert_close(attention(q,k,v), dense)
                 changes = torch.stack([error, relative(k,old_k), relative(v,old_v)])
-                means = weights @ changes.T
+                with torch.autocast(device_type=error.device.type, enabled=False):
+                    means = weights @ changes.T
                 base = token_l1(dense)
                 for j, (name, src, dst) in enumerate(groups):
                     mixed = attention(q, swap(k,old_k,sources[j]), swap(v,old_v,sources[j]))
                     diff = token_l1(mixed.float() - dense.float())
                     w = query_weights[j]
                     stats.append(torch.cat((means[j], torch.stack([
-                        w @ diff, (w @ diff) / (w @ base).clamp_min(1e-8)]))))
+                        w.dot(diff), w.dot(diff) / w.dot(base).clamp_min(1e-8)]))))
                     target = None
                     if name.startswith(('background', 'horse_box')):
                         region = opposite[int(name.startswith('horse_box'))]
-                        target = (region @ diff) / (region @ base).clamp_min(1e-8)
+                        target = region.dot(diff) / region.dot(base).clamp_min(1e-8)
                     metadata.append(dict(opposite_rel=target, anchor=anchor, step=step, gap=step-anchor,
                                          branch=branch, layer=i+1, source=name,
                                          n_source=int(src.sum()), n_query=int(dst.sum())))
         cross = [row['opposite_rel'] for row in metadata if row['opposite_rel'] is not None]
-        cross = torch.stack(cross).cpu().numpy()
+        cross = as_numpy(torch.stack(cross))
         if not np.isfinite(cross).all():
             raise RuntimeError("Invalid opposite region measurement")
         it = iter(cross.tolist())
         for row in metadata:
             if row['opposite_rel'] is not None:
                 row['opposite_rel'] = next(it)
-        values = torch.stack(stats).cpu().numpy()
+        values = as_numpy(torch.stack(stats))
         if not np.isfinite(values).all():
             raise RuntimeError("Nonfinite measurements")
         keys = ('cfg_mae','k_rel','v_rel','attention_mae','attention_rel')

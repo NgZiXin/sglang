@@ -24,7 +24,7 @@ class Block(nn.Module):
         self.attn1 = Attention()
 
     def forward(self, x, t):
-        z = x.unsqueeze(2).half()
+        z = x.unsqueeze(2).bfloat16()
         self.attn1(z,z,z)
         return x + t
 
@@ -35,6 +35,13 @@ class Head(nn.Module):
 
 
 class Tests(unittest.TestCase):
+    def test_bfloat16_export(self):
+        for shape in [(240,), (480, 5), (32760,)]:
+            values = torch.full(shape, 0.125, dtype=torch.bfloat16)
+            result = g.as_numpy(values)
+            self.assertEqual(result.dtype, np.float32)
+            np.testing.assert_array_equal(result, 0.125)
+
     def test_masks(self):
         bg, horse = g.regions()
         self.assertFalse(np.any(bg & horse))
@@ -65,6 +72,7 @@ class Tests(unittest.TestCase):
         region = np.arange(8)
         with tempfile.TemporaryDirectory() as root, patch.object(g,'N',8), \
                 patch.object(g,'regions',return_value=(region<2,region>=6)), \
+                torch.autocast('cpu', dtype=torch.bfloat16), \
                 contextlib.redirect_stdout(io.StringIO()):
             p = g.Probe(root)
             for i in range(50):
