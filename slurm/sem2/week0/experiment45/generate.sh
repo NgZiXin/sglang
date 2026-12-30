@@ -1,17 +1,17 @@
 #!/bin/bash
-#SBATCH --job-name=wan-street45
+#SBATCH --job-name=wan-horse45
 #SBATCH --partition=gpu
 #SBATCH --gpus=h100-96
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
 #SBATCH --time=02:00:00
-#SBATCH --output=wan-street45-%j.out
+#SBATCH --output=wan-horse45-%j.out
 set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/week0/experiment45"
 setup_sglang_env
 SCRIPT_DIR="$REPO_DIR/slurm/sem2/week0/experiment45"
-CASE_NAME=street
+CASE_NAME=horse
 PROMPT=$(awk -F $'\t' -v key="$CASE_NAME" '$1 == key {print $2}' "$REPO_DIR/slurm/sem2/week0/experiment12/prompts.tsv")
 test -n "$PROMPT"
 SEED=42
