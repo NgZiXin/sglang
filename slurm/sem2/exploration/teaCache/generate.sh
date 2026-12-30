@@ -64,10 +64,14 @@ echo "prompt=$prompt | seed=$seed | cfg=$cfg | thresh=$TOKEN_TEA_THRESH | warmup
 
 python3 "$SCRIPT_DIR/token_teacache_runner.py" generate \
   --model-path Wan-AI/Wan2.1-T2V-1.3B-Diffusers --num-gpus 1 \
+  --attention-backend fa --encoder-parallel replicate \
+  --enable-torch-compile false --enable-breakable-cuda-graph false \
+  --dit-cpu-offload false --dit-layerwise-offload false \
   --prompt "$prompt" --seed "$seed" --height 480 --width 832 \
   --num-frames 81 --fps 16 --num-inference-steps 50 \
   --guidance-scale "$cfg" --flow-shift 8 --save-output \
-  --output-file-path "$OUTPUT_DIR/token_teacache.mp4"
+  --output-file-path "$OUTPUT_DIR/token_teacache.mp4" \
+  --perf-dump-path "$OUTPUT_DIR/perf.json"
 
 echo "Done. Results in $OUTPUT_DIR"
 ls -lh "$OUTPUT_DIR"
