@@ -714,6 +714,13 @@ class TokenTeaCacheController:
 
 
 def install() -> None:
+    # Avoid deep_gemm's import-time assert(cuda_home is not None) when JIT DeepGEMM
+    # is disabled and CUDA_HOME is not set in the job environment.
+    if os.environ.get("SGLANG_ENABLE_JIT_DEEPGEMM", "0") == "0":
+        import sys
+
+        sys.modules.setdefault("deep_gemm", None)
+
     from sglang.multimodal_gen.runtime.layers.rotary_embedding import (
         _apply_rotary_emb,
         apply_flashinfer_rope_qk_inplace,

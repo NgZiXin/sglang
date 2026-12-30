@@ -42,10 +42,24 @@ export TOKEN_TEA_START_SKIPPING="${START_SKIPPING:-5}"
 export TOKEN_TEA_FULL_FALLBACK_FRAC="${FULL_FALLBACK_FRAC:-1.0}"
 
 mkdir -p "$OUTPUT_DIR"
+# Mirror all stdout/stderr into the run directory as well as the Slurm .out file
+exec > >(tee -a "$OUTPUT_DIR/run.log") 2>&1
+
+# Disable DeepGEMM JIT (not needed for bf16 Wan 2.1 1.3B) and populate CUDA_HOME if missing
+export SGLANG_ENABLE_JIT_DEEPGEMM=0
+if [ -z "${CUDA_HOME:-}" ]; then
+  if command -v nvcc >/dev/null 2>&1; then
+    export CUDA_HOME="$(dirname "$(dirname "$(command -v nvcc)")")"
+  elif [ -d /usr/local/cuda ]; then
+    export CUDA_HOME=/usr/local/cuda
+  fi
+fi
+
 printf '%s\n' "$prompt" > "$OUTPUT_DIR/prompt.txt"
 printf '%s\n' "$seed" > "$OUTPUT_DIR/seed.txt"
 
 echo "Writing Token-Wise TeaCache outputs to $OUTPUT_DIR"
+echo "CUDA_HOME=${CUDA_HOME:-<unset>} | SGLANG_ENABLE_JIT_DEEPGEMM=$SGLANG_ENABLE_JIT_DEEPGEMM"
 echo "prompt=$prompt | seed=$seed | cfg=$cfg | thresh=$TOKEN_TEA_THRESH | warmup=$TOKEN_TEA_WARMUP_STEPS | sens_start=$TOKEN_TEA_SENS_START_STEP | s=[$TOKEN_TEA_S_MIN, $TOKEN_TEA_S_MAX]"
 
 python3 "$SCRIPT_DIR/token_teacache_runner.py" generate \
