@@ -9,7 +9,7 @@
 set -euo pipefail
 
 source "$HOME/cp4101/sglang/slurm/common.sh"
-OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/exploration/teaCache/${SLURM_JOB_ID:-manual_$(date +%Y%m%d_%H%M%S)}"
+OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/exploration/teaCache/experiment1/${SLURM_JOB_ID:-manual_$(date +%Y%m%d_%H%M%S)}"
 setup_sglang_env
 SCRIPT_DIR="$REPO_DIR/slurm/sem2/exploration/teaCache"
 
