@@ -10,8 +10,8 @@ In vanilla TeaCache, a single scalar error accumulator decides whether to recomp
 
 Token-wise TeaCache refines this to spatiotemporal caching over a 50-step denoising cycle:
 
-1. **Steps 1–10 (Warmup):** Run vanilla TeaCache normally and collect per-token sensitivity to timestep-embedding / modulated-input changes from consecutive full-compute pairs.
-2. **Sensitivity estimation:** Measure each token's average relative velocity change divided by the TeaCache proxy step change $\delta_t$.
+1. **Steps 1–10 (Warmup):** Run vanilla TeaCache normally and collect per-token sensitivity between successive full-compute steps (accumulating $\delta_t$ across any skipped steps in between, skipping early spike steps `2–4`).
+2. **Sensitivity estimation:** For each full-compute transition $p \to t$, measure each token's relative velocity change divided by the accumulated TeaCache proxy change $\Delta_{p \to t} = \sum_{k=p+1}^{t} \delta_k$.
 3. **Clamping (no min-max normalization):** Clamp raw sensitivity $s_i$ to $[s_{\min}, s_{\max}]$ with $s_{\min} > 0$ and $s_{\max} = 1.0$. If most tokens saturate at `1.0`, the algorithm gracefully reverts to vanilla TeaCache.
 4. **Steps 11–50 (Selective recomputation):** Maintain a per-token L1 accumulator $E_i$ updated each step by $s_i \cdot \delta_t$.
 5. **Active / Inactive partition:** Tokens with $E_i \ge \tau$ are **active** ($\mathcal{A}_t$); the rest are **inactive** ($\mathcal{I}_t$).
@@ -30,7 +30,7 @@ Token-wise TeaCache refines this to spatiotemporal caching over a 50-step denois
 | **Step-change proxy ($\delta_t$)** | TeaCache's `poly1d(rel_l1(modulated_inp))` (or Wan 2.1's `e0` modulation polynomial) |
 | **KV caching** | Store per-block cached `(K, V)` for both CFG branches to achieve true $O(A \cdot N)$ self-attention |
 | **Sensitivity normalization** | **No min-max normalization.** Clamp directly into $[s_{\min}, 1.0]$ (with $s_{\min} > 0$ so no token freezes forever) |
-| **Warmup pairs** | Use whichever consecutive full-compute pairs occur in steps 1–10; fall back to $s = \mathbf{1}$ if none occur |
+| **Warmup pairs** | **Accumulated (`delta_accum`):** use every successive full-compute pair $p \to t$ in steps `sens_start_step..10`, summing $\delta_t$ across any skipped steps in between; fall back to $s = \mathbf{1}$ if none occur |
 
 ---
 
@@ -59,18 +59,22 @@ Let:
 
 Run vanilla TeaCache on both CFG branches, populating `(K, V)` caches whenever a full forward pass executes.
 
-Let $\mathcal{S} \subseteq \{2, \dots, T_{\text{warm}}\}$ be the set of steps where **both** $t - 1$ and $t$ executed a full computation (not skipped). For each $t \in \mathcal{S}$ and each token $i \in \{1, \dots, N\}$:
+Let $\mathcal{P}$ be the set of successive full-compute pairs $(p, t)$ during warmup with $t \ge T_{\text{sens\_start}}$ (e.g., `5` to skip early spike steps `2–4`), where step $p$ was the previous full-compute step and any steps in $\{p+1, \dots, t-1\}$ were skipped by TeaCache. Define the accumulated proxy change across the interval:
 
-$$\hat{s}_{t, i} = \frac{\|v_{t, i} - v_{t-1, i}\|_1 / (\|v_{t-1, i}\|_1 + \epsilon)}{\delta_t + \epsilon}$$
+$$\Delta_{p \to t} = \sum_{k=p+1}^{t} \delta_k$$
+
+For each $(p, t) \in \mathcal{P}$ and each token $i \in \{1, \dots, N\}$:
+
+$$\hat{s}_{p \to t, i} = \frac{\|v_{t, i} - v_{p, i}\|_1 / (\|v_{p, i}\|_1 + \epsilon)}{\Delta_{p \to t} + \epsilon}$$
 
 where $v_{t, i} = \text{out}_{t, i}^{\text{cond}}$ (or optionally the CFG-guided velocity).
 
 At the end of warmup ($t = T_{\text{warm}}$):
 
-- If $|\mathcal{S}| > 0$:
-  $$\bar{s}_i = \frac{1}{|\mathcal{S}|} \sum_{t \in \mathcal{S}} \hat{s}_{t, i}, \qquad s_i = \operatorname{clip}(\bar{s}_i,\, s_{\min},\, s_{\max})$$
+- If $|\mathcal{P}| > 0$:
+  $$\bar{s}_i = \frac{1}{|\mathcal{P}|} \sum_{(p, t) \in \mathcal{P}} \hat{s}_{p \to t, i}, \qquad s_i = \operatorname{clip}(\bar{s}_i,\, s_{\min},\, s_{\max})$$
   with a small floor $s_{\min} > 0$ (e.g., `1e-3`) and $s_{\max} = 1.0$.
-- If $|\mathcal{S}| = 0$: fall back to $s_i = 1.0\;\forall i$, reverting cleanly to vanilla TeaCache.
+- If $|\mathcal{P}| = 0$: fall back to $s_i = 1.0\;\forall i$, reverting cleanly to vanilla TeaCache.
 
 ### Phase 2: Shared-Mask Selective Recomputation ($t = T_{\text{warm}}+1, \dots, T$)
 
@@ -110,6 +114,7 @@ At step $t$:
 # Config
 T = 50
 T_warm = 10
+T_sens_start = 5         # skip early spike steps 2..4
 tau = rel_l1_thresh
 s_min = 1e-3             # strictly > 0 so no token freezes forever
 s_max = 1.0              # saturating at 1.0 reverts to TeaCache
@@ -122,7 +127,8 @@ s = ones(N)              # per-token sensitivity in [s_min, s_max]
 sens_samples = []
 prev_mod_inp = None
 prev_v = None
-prev_was_calc = False
+prev_calc_step = None
+delta_since_prev_calc = 0.0
 
 # Per-branch CFG caches (b in {"cond", "uncond"})
 R_prev = {"cond": None, "uncond": None}
@@ -158,18 +164,28 @@ for t in range(1, T + 1):
             E_global += delta_t
             cur_was_calc = False
 
-        # Collect sensitivity ONLY from consecutive full-compute pairs
-        if cur_was_calc and prev_was_calc and delta_t > eps:
-            cur_v = x_out["cond"]
-            token_rel_dv = (
-                (cur_v - prev_v).abs().mean(dim=-1)
-                / (prev_v.abs().mean(dim=-1) + eps)
-            )
-            sens_samples.append(token_rel_dv / (delta_t + eps))
+        # Accumulate delta_t across any skipped steps since the last full compute
+        if prev_calc_step is not None and isfinite(delta_t):
+            delta_since_prev_calc += delta_t
 
+        # Collect sensitivity for every successive full-compute pair (p -> t)
         if cur_was_calc:
+            if (
+                t >= T_sens_start
+                and prev_v is not None
+                and prev_calc_step is not None
+                and delta_since_prev_calc > eps
+            ):
+                cur_v = x_out["cond"]
+                token_rel_dv = (
+                    (cur_v - prev_v).abs().mean(dim=-1)
+                    / (prev_v.abs().mean(dim=-1) + eps)
+                )
+                sens_samples.append(token_rel_dv / (delta_since_prev_calc + eps))
+
             prev_v = x_out["cond"]
-        prev_was_calc = cur_was_calc
+            prev_calc_step = t
+            delta_since_prev_calc = 0.0
 
         # Finalize sensitivity at step 10 (no min-max normalization)
         if t == T_warm:

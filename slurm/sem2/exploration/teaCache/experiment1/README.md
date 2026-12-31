@@ -7,7 +7,7 @@ Runs the Token-Wise TeaCache prototype described in [`token_wise_teacache.md`](t
 From the SGLang repo root on the cluster:
 
 ```bash
-sbatch slurm/sem2/exploration/teaCache/generate.sh
+sbatch slurm/sem2/exploration/teaCache/experiment1/generate.sh
 ```
 
 Defaults match `slurm/sem2/hsa/horse.json` and `slurm/sem2/exploration/token_teaCache/generate.sh`:
@@ -23,10 +23,10 @@ Pass environment variables to `sbatch`:
 
 ```bash
 # Skip early steps 2-4 spike when estimating sensitivity:
-SENS_START_STEP=5 sbatch slurm/sem2/exploration/teaCache/generate.sh
+SENS_START_STEP=5 sbatch slurm/sem2/exploration/teaCache/experiment1/generate.sh
 
 # Sweep threshold or fallback fraction:
-TEA_THRESH=0.12 FULL_FALLBACK_FRAC=0.8 sbatch slurm/sem2/exploration/teaCache/generate.sh
+TEA_THRESH=0.12 FULL_FALLBACK_FRAC=0.8 sbatch slurm/sem2/exploration/teaCache/experiment1/generate.sh
 ```
 
 Supported overrides: `PROMPT`, `SEED`, `CFG`, `WARMUP_STEPS`, `SENS_START_STEP`, `TEA_THRESH`, `S_MIN`, `S_MAX`, `USE_RET_STEPS`, `START_SKIPPING`, `FULL_FALLBACK_FRAC`.

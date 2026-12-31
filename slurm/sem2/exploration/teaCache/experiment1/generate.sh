@@ -11,7 +11,7 @@ set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/exploration/teaCache/experiment1/${SLURM_JOB_ID:-manual_$(date +%Y%m%d_%H%M%S)}"
 setup_sglang_env
-SCRIPT_DIR="$REPO_DIR/slurm/sem2/exploration/teaCache"
+SCRIPT_DIR="$REPO_DIR/slurm/sem2/exploration/teaCache/experiment1"
 
 # Match sem2/hsa/horse.json & sem2/exploration/token_teaCache defaults
 config=$(python3 - "$REPO_DIR/slurm/sem2/hsa/horse.json" "${PROMPT_INDEX:-0}" <<'PY'
