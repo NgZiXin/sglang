@@ -4,4 +4,5 @@
 - experiment4: Token Tea Cache Experiment with full refresh at interval K = 8 and NO max clamping of sensitivity
 - experiment5: Token Tea Cache Experiment with full refresh at interval K = 8 and split cond and uncond sensitivity estimation and accumulation
 - experiment6: Token Tea Cache Experiment with full refresh at interval K = 8 and shared mask using normalized CFG-weighted cond/uncond sensitivity
+- experiment7: Token Tea Cache Experiment with full refresh at interval K = 8, shared mask using normalized CFG-weighted cond/uncond sensitivity, and online sensitivity recalibration at every full recompute step using the last full recompute step
 
