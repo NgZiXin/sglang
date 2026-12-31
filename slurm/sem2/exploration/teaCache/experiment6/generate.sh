@@ -41,7 +41,7 @@ export TOKEN_TEA_USE_RET_STEPS="${USE_RET_STEPS:-true}"
 export TOKEN_TEA_START_SKIPPING="${START_SKIPPING:-5}"
 export TOKEN_TEA_FULL_FALLBACK_FRAC="${FULL_FALLBACK_FRAC:-1.0}"
 export TOKEN_TEA_FULL_REFRESH_INTERVAL="${FULL_REFRESH_INTERVAL:-8}"
-export TOKEN_TEA_SENS_COMBINE="${SENS_COMBINE:-mean}"
+export TOKEN_TEA_SENS_COMBINE="${SENS_COMBINE:-cfg}"
 
 mkdir -p "$OUTPUT_DIR"
 # Mirror all stdout/stderr into the run directory as well as the Slurm .out file
@@ -60,7 +60,7 @@ fi
 printf '%s\n' "$prompt" > "$OUTPUT_DIR/prompt.txt"
 printf '%s\n' "$seed" > "$OUTPUT_DIR/seed.txt"
 
-echo "Writing Token-Wise TeaCache (Experiment 6: periodic full refresh + shared mask with mean cond/uncond sensitivity) outputs to $OUTPUT_DIR"
+echo "Writing Token-Wise TeaCache (Experiment 6: periodic full refresh + shared mask with $TOKEN_TEA_SENS_COMBINE cond/uncond sensitivity) outputs to $OUTPUT_DIR"
 echo "CUDA_HOME=${CUDA_HOME:-<unset>} | SGLANG_ENABLE_JIT_DEEPGEMM=$SGLANG_ENABLE_JIT_DEEPGEMM"
 echo "prompt=$prompt | seed=$seed | cfg=$cfg | thresh=$TOKEN_TEA_THRESH | warmup=$TOKEN_TEA_WARMUP_STEPS | sens_start=$TOKEN_TEA_SENS_START_STEP | s=[$TOKEN_TEA_S_MIN, $TOKEN_TEA_S_MAX] | full_refresh_interval=$TOKEN_TEA_FULL_REFRESH_INTERVAL | sens_combine=$TOKEN_TEA_SENS_COMBINE"
 

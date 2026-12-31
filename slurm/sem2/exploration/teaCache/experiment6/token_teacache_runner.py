@@ -2,7 +2,8 @@
 
 Copy of experiment 3 that keeps a **shared** active mask and accumulator across
 ``cond`` and ``uncond`` CFG branches, while estimating sensitivity from both
-branches and combining them via ``TOKEN_TEA_SENS_COMBINE`` (default: ``mean``):
+branches and combining them via ``TOKEN_TEA_SENS_COMBINE`` (default: ``cfg``):
+- ``cfg``:  normalized CFG weights ``(|w| * s_cond + |w-1| * s_uncond) / (|w| + |w-1|)``
 - ``mean``: ``0.5 * (s_cond + s_uncond)``
 - ``max``:  ``torch.maximum(s_cond, s_uncond)``
 - ``cond``: ``s_cond`` (matches experiment 3)
@@ -86,8 +87,9 @@ class TokenTeaCache:
         self.start_skipping = _env_int("TOKEN_TEA_START_SKIPPING", 5)
         self.full_fallback_frac = _env_float("TOKEN_TEA_FULL_FALLBACK_FRAC", 1.0)
         self.full_refresh_interval = _env_int("TOKEN_TEA_FULL_REFRESH_INTERVAL", 8)
-        self.sens_combine = os.environ.get("TOKEN_TEA_SENS_COMBINE", "mean").strip().lower()
-        if self.sens_combine not in ("mean", "max", "cond"):
+        self.guidance_scale = _env_float("TOKEN_TEA_CFG", 6.0)
+        self.sens_combine = os.environ.get("TOKEN_TEA_SENS_COMBINE", "cfg").strip().lower()
+        if self.sens_combine not in ("cfg", "mean", "max", "cond"):
             raise ValueError(f"Unsupported TOKEN_TEA_SENS_COMBINE={self.sens_combine!r}")
         self.eps = 1e-8
 
@@ -256,12 +258,22 @@ class TokenTeaCache:
                 branch_raw[b] = torch.ones(self.n, dtype=torch.float32, device=self.E.device)
                 branch_samples_np[b] = np.zeros((0, self.n), dtype=np.float32)
 
-        if self.sens_combine == "mean":
+        if self.sens_combine == "cfg":
+            w_c = abs(self.guidance_scale)
+            w_u = abs(self.guidance_scale - 1.0)
+            denom = w_c + w_u
+            w_c, w_u = (w_c / denom, w_u / denom) if denom > 0 else (0.5, 0.5)
+            s_raw = w_c * branch_raw["cond"] + w_u * branch_raw["uncond"]
+            combine_info = f"cfg({w_c:.3f}/{w_u:.3f}, w={self.guidance_scale:g})"
+        elif self.sens_combine == "mean":
             s_raw = 0.5 * (branch_raw["cond"] + branch_raw["uncond"])
+            combine_info = "mean"
         elif self.sens_combine == "max":
             s_raw = torch.maximum(branch_raw["cond"], branch_raw["uncond"])
+            combine_info = "max"
         else:
             s_raw = branch_raw["cond"]
+            combine_info = "cond"
 
         s_clamped = s_raw.clamp(min=self.s_min, max=self.s_max)
         self.s_raw = s_raw
@@ -291,7 +303,7 @@ class TokenTeaCache:
         u_raw = branch_raw["uncond"].cpu().numpy()
         corr_raw = float(np.corrcoef(c_raw, u_raw)[0, 1]) if c_raw.std() > 0 and u_raw.std() > 0 else float("nan")
         print(
-            f"[TokenTeaCache] Finalized shared sensitivity ({self.sens_combine}) from "
+            f"[TokenTeaCache] Finalized shared sensitivity ({combine_info}) from "
             f"{len(self.sens_sample_steps)} pairs [{pairs_str}]: "
             f"cond_raw_mean={c_raw.mean():.4f} uncond_raw_mean={u_raw.mean():.4f} corr={corr_raw:.4f} | "
             f"combined raw mean={s_raw.mean().item():.4f} median={s_raw.median().item():.4f} "
