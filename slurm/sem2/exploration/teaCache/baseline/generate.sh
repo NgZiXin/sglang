@@ -11,6 +11,7 @@ set -euo pipefail
 source "$HOME/cp4101/sglang/slurm/common.sh"
 OUTPUT_DIR="$SCRATCH/sglang/outputs/sem2/exploration/teaCache/baseline/${SLURM_JOB_ID:-manual_$(date +%Y%m%d_%H%M%S)}"
 setup_sglang_env
+SCRIPT_DIR="$REPO_DIR/slurm/sem2/exploration/teaCache/baseline"
 
 # Match sem2/hsa/horse.json & sem2/exploration/teaCache defaults
 config=$(python3 - "$REPO_DIR/slurm/sem2/hsa/horse.json" "${PROMPT_INDEX:-0}" <<'PY'
@@ -25,6 +26,7 @@ PY
 seed="${SEED:-${config%%$'\n'*}}"
 prompt="${PROMPT:-${config#*$'\n'}}"
 cfg="${CFG:-6}"
+export TEACACHE_THRESH="${TEA_THRESH:-0.04}"
 
 mkdir -p "$OUTPUT_DIR"
 # Mirror all stdout/stderr into the run directory as well as the Slurm .out file
@@ -45,9 +47,9 @@ printf '%s\n' "$seed" > "$OUTPUT_DIR/seed.txt"
 
 echo "Writing vanilla TeaCache baseline outputs to $OUTPUT_DIR"
 echo "CUDA_HOME=${CUDA_HOME:-<unset>} | SGLANG_ENABLE_JIT_DEEPGEMM=$SGLANG_ENABLE_JIT_DEEPGEMM"
-echo "prompt=$prompt | seed=$seed | cfg=$cfg"
+echo "prompt=$prompt | seed=$seed | cfg=$cfg | thresh=$TEACACHE_THRESH"
 
-sglang generate \
+python3 "$SCRIPT_DIR/run_vanilla_teacache.py" generate \
   --model-path Wan-AI/Wan2.1-T2V-1.3B-Diffusers --num-gpus 1 \
   --attention-backend fa --encoder-parallel replicate \
   --enable-torch-compile false --enable-breakable-cuda-graph false \
