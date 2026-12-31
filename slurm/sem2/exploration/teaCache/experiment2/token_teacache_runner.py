@@ -98,8 +98,11 @@ class TokenTeaCache:
 
         self.sens_samples: list[torch.Tensor] = []
         self.sens_sample_steps: list[int] = []
+        self.sens_sample_prev_steps: list[int] = []
+        self.sens_sample_deltas: list[float] = []
         self.prev_v: torch.Tensor | None = None
-        self.prev_was_calc: bool = False
+        self.prev_calc_step: int | None = None
+        self.delta_since_prev_calc: float = 0.0
 
         # Per-branch caches
         self.kv: dict[tuple[object, str], tuple[torch.Tensor, torch.Tensor]] = {}
@@ -231,13 +234,18 @@ class TokenTeaCache:
             s_clamped=s_clamped.cpu().numpy().astype(np.float32),
             s_samples=samples_np,
             s_sample_steps=np.array(self.sens_sample_steps, dtype=np.int32),
+            s_sample_prev_steps=np.array(self.sens_sample_prev_steps, dtype=np.int32),
+            s_sample_deltas=np.array(self.sens_sample_deltas, dtype=np.float32),
             num_warmup_pairs=np.array([len(self.sens_samples)], dtype=np.int32),
         )
 
         frac_floor = float((s_clamped <= self.s_min + 1e-12).float().mean().item())
         frac_cap = float((s_clamped >= self.s_max - 1e-12).float().mean().item())
+        pairs_str = ", ".join(
+            f"{p}->{c}" for p, c in zip(self.sens_sample_prev_steps, self.sens_sample_steps)
+        )
         print(
-            f"[TokenTeaCache] Finalized sensitivity from {len(self.sens_samples)} pairs: "
+            f"[TokenTeaCache] Finalized sensitivity from {len(self.sens_samples)} pairs [{pairs_str}]: "
             f"raw mean={s_raw.mean().item():.4f} median={s_raw.median().item():.4f} "
             f"min={s_raw.min().item():.4f} max={s_raw.max().item():.4f} | "
             f"clamped mean={s_clamped.mean().item():.4f} "
@@ -370,30 +378,35 @@ class TokenTeaCache:
             elif self.ids is not None and self.ids.numel() > 0:
                 self.E[self.ids] = 0.0
 
-        # Collect warmup sensitivity on consecutive full-compute pairs
+        # Collect warmup sensitivity between successive full-compute steps,
+        # accumulating delta_t across any skipped steps in between.
         if self.phase == "warmup":
-            if (
-                cur_was_calc
-                and self.prev_was_calc
-                and step >= self.sens_start_step
-                and math.isfinite(self.delta_t)
-                and self.delta_t > self.eps
-                and cond_out is not None
-                and self.prev_v is not None
-            ):
-                cur_v = cond_out.float()
-                prev_v = self.prev_v.float()
-                token_rel_dv = (cur_v - prev_v).abs().mean(dim=-1) / (
-                    prev_v.abs().mean(dim=-1).clamp_min(self.eps)
-                )
-                self.sens_samples.append(
-                    token_rel_dv.squeeze(0) / (self.delta_t + self.eps)
-                )
-                self.sens_sample_steps.append(step)
+            if self.prev_calc_step is not None and math.isfinite(self.delta_t):
+                self.delta_since_prev_calc += self.delta_t
 
             if cur_was_calc and cond_out is not None:
+                if (
+                    step >= self.sens_start_step
+                    and self.prev_v is not None
+                    and self.prev_calc_step is not None
+                    and math.isfinite(self.delta_since_prev_calc)
+                    and self.delta_since_prev_calc > self.eps
+                ):
+                    cur_v = cond_out.float()
+                    prev_v = self.prev_v.float()
+                    token_rel_dv = (cur_v - prev_v).abs().mean(dim=-1) / (
+                        prev_v.abs().mean(dim=-1).clamp_min(self.eps)
+                    )
+                    self.sens_samples.append(
+                        token_rel_dv.squeeze(0) / (self.delta_since_prev_calc + self.eps)
+                    )
+                    self.sens_sample_steps.append(step)
+                    self.sens_sample_prev_steps.append(self.prev_calc_step)
+                    self.sens_sample_deltas.append(self.delta_since_prev_calc)
+
                 self.prev_v = cond_out.detach().clone()
-            self.prev_was_calc = cur_was_calc
+                self.prev_calc_step = step
+                self.delta_since_prev_calc = 0.0
 
             if step == self.warmup_steps:
                 self._finalize_sensitivity()
