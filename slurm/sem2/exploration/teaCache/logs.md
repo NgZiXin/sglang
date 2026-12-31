@@ -1,0 +1,6 @@
+- experiment1: Basic Token Tea Cache Experiment with threshold 0.08
+- experiment2: Basic Token Tea Cache Experiment with threshold 0.04
+- experiment3: Token Tea Cache Experiment with full refresh at interval K = 8
+- experiment4: Token Tea Cache Experiment with full refresh at interval K = 8 and NO max clamping of sensitivity
+- experiment5: Token Tea Cache Experiment with full refresh at interval K = 8 and split cond and uncond sensitivity estimation and accumulation
+
