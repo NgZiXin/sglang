@@ -26,7 +26,7 @@ PY
 seed="${SEED:-${config%%$'\n'*}}"
 prompt="${PROMPT:-${config#*$'\n'}}"
 cfg="${CFG:-6}"
-export TEACACHE_THRESH="${TEA_THRESH:-0.04}"
+export TEACACHE_THRESH="${TEA_THRESH:-0.08}"
 
 mkdir -p "$OUTPUT_DIR"
 # Mirror all stdout/stderr into the run directory as well as the Slurm .out file
