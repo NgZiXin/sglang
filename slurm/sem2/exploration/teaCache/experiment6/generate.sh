@@ -24,7 +24,7 @@ print(config["prompts"][int(sys.argv[2])]["prompt_en"])
 PY
 )
 seed="${SEED:-${config%%$'\n'*}}"
-prompt="${PROMPT:-${config#*$'\n'}}"
+prompt="A camera moving steadily down a busy city street past pedestrians and cars."
 cfg="${CFG:-6}"
 
 # Token-wise TeaCache hyperparameters (override via env when submitting)
@@ -34,7 +34,7 @@ export TOKEN_TEA_SEED="$seed"
 export TOKEN_TEA_PROMPT="$prompt"
 export TOKEN_TEA_WARMUP_STEPS="${WARMUP_STEPS:-10}"
 export TOKEN_TEA_SENS_START_STEP="${SENS_START_STEP:-5}"
-export TOKEN_TEA_THRESH="${TEA_THRESH:-0.08}"
+export TOKEN_TEA_THRESH="${TEA_THRESH:-0.04}"
 export TOKEN_TEA_S_MIN="${S_MIN:-0.001}"
 export TOKEN_TEA_S_MAX="${S_MAX:-1.0}"
 export TOKEN_TEA_USE_RET_STEPS="${USE_RET_STEPS:-true}"
