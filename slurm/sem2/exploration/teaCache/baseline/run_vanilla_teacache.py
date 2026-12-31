@@ -11,6 +11,20 @@ def install() -> None:
 
         sys.modules.setdefault("deep_gemm", None)
 
+    # Avoid FlashInfer RoPE JIT failing on cluster nodes without nvcc / CUDA_HOME.
+    # Setting flashinfer_apply_rope_inplace = None triggers SGLang's built-in PyTorch fallback.
+    import shutil
+
+    has_cuda_toolkit = shutil.which("nvcc") is not None or os.path.isdir(
+        os.environ.get("CUDA_HOME", "/usr/local/cuda")
+    )
+    if not has_cuda_toolkit:
+        from sglang.multimodal_gen.runtime.layers.rotary_embedding import (
+            utils as rotary_utils,
+        )
+
+        rotary_utils.flashinfer_apply_rope_inplace = None
+
     thresh = float(os.environ.get("TEACACHE_THRESH", "0.04"))
 
     from sglang.multimodal_gen.configs.sample import wan as wan_cfg
