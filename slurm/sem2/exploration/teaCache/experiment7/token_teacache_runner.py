@@ -94,9 +94,7 @@ class TokenTeaCache:
         self.full_fallback_frac = _env_float("TOKEN_TEA_FULL_FALLBACK_FRAC", 1.0)
         self.full_refresh_interval = _env_int("TOKEN_TEA_FULL_REFRESH_INTERVAL", 8)
         self.guidance_scale = _env_float("TOKEN_TEA_CFG", 6.0)
-        self.recalib_alpha = _env_float("TOKEN_TEA_RECALIB_ALPHA", 1.0)
-        if not (0.0 < self.recalib_alpha <= 1.0):
-            raise ValueError(f"Expected 0 < TOKEN_TEA_RECALIB_ALPHA <= 1, got {self.recalib_alpha}")
+        self._init_recalibration()
         self.sens_combine = os.environ.get("TOKEN_TEA_SENS_COMBINE", "cfg").strip().lower()
         if self.sens_combine not in ("cfg", "mean", "max", "cond"):
             raise ValueError(f"Unsupported TOKEN_TEA_SENS_COMBINE={self.sens_combine!r}")
@@ -163,6 +161,14 @@ class TokenTeaCache:
         self.partial_steps: list[int] = []
         self.partial_active_masks: list[np.ndarray] = []
         self.partial_E_snapshots: list[np.ndarray] = []
+
+    def _init_recalibration(self) -> None:
+        self.recalib_alpha = _env_float("TOKEN_TEA_RECALIB_ALPHA", 1.0)
+        if not (0.0 < self.recalib_alpha <= 1.0):
+            raise ValueError(f"Expected 0 < TOKEN_TEA_RECALIB_ALPHA <= 1, got {self.recalib_alpha}")
+
+    def _recalibration_config(self) -> dict:
+        return {"recalib_alpha": self.recalib_alpha}
 
     def _compute_delta(self, mod_inp: torch.Tensor) -> tuple[float, float]:
         if self.prev_mod_inp is None:
@@ -615,7 +621,7 @@ class TokenTeaCache:
             "full_refresh_interval": self.full_refresh_interval,
             "periodic_refresh_steps": refresh_steps,
             "recalib_steps": self.recalib_steps,
-            "recalib_alpha": self.recalib_alpha,
+            **self._recalibration_config(),
             "online_recalibration": self.online_recalibration,
             "velocity_estimator": self.velocity_estimator,
             "sens_combine": self.sens_combine,
@@ -647,13 +653,16 @@ class TokenTeaCache:
                 E_snapshots=np.stack(self.partial_E_snapshots, axis=0),
             )
 
+        recalibration = " ".join(
+            f"{key}={value}" for key, value in self._recalibration_config().items()
+        )
         mean_active = float(np.mean([r["active_frac"] for r in self.rows]))
         total_ms = float(np.sum([r["total_ms"] for r in self.rows]))
         sel = [r for r in self.rows if r["phase"] == "selective"]
         mean_sel = float(np.mean([r["active_frac"] for r in sel])) if sel else float("nan")
         print(
             f"[TokenTeaCache] Saved {len(self.rows)} steps to {self.out_dir} | "
-            f"sens_combine={self.sens_combine} recalib_alpha={self.recalib_alpha:g} "
+            f"sens_combine={self.sens_combine} {recalibration} "
             f"mean_active_frac={mean_active:.3f} "
             f"selective_mean_active_frac={mean_sel:.3f} "
             f"periodic_refreshes={refresh_steps} "

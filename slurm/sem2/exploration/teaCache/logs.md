@@ -8,3 +8,5 @@
 - experiment8: Token Tea Cache Experiment copied from experiment7, using max(dim=-1) instead of mean(dim=-1) in online sensitivity recalibration
 - experiment9: Experiment 6 with accumulated absolute velocity changes during warmup. Sensitivity stays fixed after step 10, including across full refreshes every 8 steps.
 - experiment10: Experiment 7 with the same accumulated velocity estimator during warmup and at every subsequent full recomputation. Each valid recalibration replaces the previous map by default.
+- experiment11: Experiment 10 with per-token recalibration after warmup. Each token accumulates absolute velocity changes and delta since its last recomputation. Both partial and full passes update recomputed tokens using alpha blending (default alpha = 1.0, direct replacement).
+- experiment12: Same warmup and per-token intervals as experiment 11. After warmup, each token uses the maximum of its last three valid sensitivity estimates, with no alpha blending. Warmup estimates stay out of the window. Until three estimates are available, the maximum uses the available estimates.
