@@ -76,6 +76,9 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
 
 
 class TokenTeaCache:
+    online_recalibration = True
+    velocity_estimator = "endpoint_l1"
+
     def __init__(self, steps: int, out_dir: Path) -> None:
         self.steps = steps
         self.out_dir = out_dir
@@ -356,15 +359,20 @@ class TokenTeaCache:
             flush=True,
         )
 
+    def _relative_velocity(self, branch: str) -> torch.Tensor:
+        reference = self.prev_full_v[branch]
+        assert reference is not None
+        prev_v = reference.float()
+        cur_v = self.pending[branch]["out"].float()
+        return (cur_v - prev_v).abs().mean(dim=-1) / (
+            prev_v.abs().mean(dim=-1).clamp_min(self.eps)
+        )
+
     def _recalibrate_sensitivity(self, step: int) -> None:
         assert self.prev_full_step is not None and self.s_raw is not None
         branch_hat: dict[str, torch.Tensor] = {}
         for b in BRANCHES:
-            cur_v = self.pending[b]["out"].float()
-            prev_v = self.prev_full_v[b].float()  # type: ignore[union-attr]
-            token_rel_dv = (cur_v - prev_v).abs().mean(dim=-1) / (
-                prev_v.abs().mean(dim=-1).clamp_min(self.eps)
-            )
+            token_rel_dv = self._relative_velocity(b)
             branch_hat[b] = token_rel_dv.squeeze(0) / (self.delta_since_prev_full + self.eps)
 
         s_hat_raw, combine_info = self._combine_branch_sensitivity(branch_hat)
@@ -536,11 +544,7 @@ class TokenTeaCache:
         if self.phase == "warmup":
             if can_sample_full and step >= self.sens_start_step:
                 for b in BRANCHES:
-                    cur_v = self.pending[b]["out"].float()
-                    prev_v = self.prev_full_v[b].float()  # type: ignore[union-attr]
-                    token_rel_dv = (cur_v - prev_v).abs().mean(dim=-1) / (
-                        prev_v.abs().mean(dim=-1).clamp_min(self.eps)
-                    )
+                    token_rel_dv = self._relative_velocity(b)
                     self.sens_samples[b].append(
                         token_rel_dv.squeeze(0) / (self.delta_since_prev_full + self.eps)
                     )
@@ -550,9 +554,8 @@ class TokenTeaCache:
 
             if step == self.warmup_steps:
                 self._finalize_sensitivity()
-        else:
-            if can_sample_full:
-                self._recalibrate_sensitivity(step)
+        elif self.online_recalibration and can_sample_full:
+            self._recalibrate_sensitivity(step)
 
         if cur_was_full:
             for b in BRANCHES:
@@ -613,6 +616,8 @@ class TokenTeaCache:
             "periodic_refresh_steps": refresh_steps,
             "recalib_steps": self.recalib_steps,
             "recalib_alpha": self.recalib_alpha,
+            "online_recalibration": self.online_recalibration,
+            "velocity_estimator": self.velocity_estimator,
             "sens_combine": self.sens_combine,
             "coefficients": self.coefficients,
             "num_inference_steps": self.steps,
@@ -723,7 +728,7 @@ def _validate(stage, batch, args) -> None:
         raise ValueError("Disable other caches, rollout and progressive resolution")
 
 
-def install() -> None:
+def install(controller_cls=TokenTeaCache) -> None:
     if os.environ.get("SGLANG_ENABLE_JIT_DEEPGEMM", "0") == "0":
         import sys
 
@@ -760,7 +765,7 @@ def install() -> None:
         p_t, p_h, p_w = stage.transformer.patch_size
         grid = (lat.shape[2] // p_t, lat.shape[3] // p_h, lat.shape[4] // p_w)
 
-        controller = TokenTeaCache(steps=steps, out_dir=out_dir)
+        controller = controller_cls(steps=steps, out_dir=out_dir)
         torch.cuda.reset_peak_memory_stats()
         with controller.install(
             stage.transformer,
