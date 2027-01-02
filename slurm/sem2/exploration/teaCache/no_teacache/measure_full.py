@@ -69,7 +69,7 @@ class Recorder:
         old = self.previous
         nan = float("nan")
         temb = proj = delta = polynomial = nan
-        maps = np.full((4, math.prod(self.grid)), np.nan, dtype=np.float32)
+        maps = np.full((5, math.prod(self.grid)), np.nan, dtype=np.float32)
         if old:
             temb = relative(current["temb"], old["temb"]).item()
             proj = relative(current["proj"], old["proj"]).item()
@@ -82,7 +82,8 @@ class Recorder:
             velocity = (wc * c + wu * u) / (wc + wu)
             maps[:3] = torch.stack((c, u, velocity)).cpu().numpy()
             if delta > EPS:
-                maps[3] = maps[2] / (delta + EPS)
+                maps[4] = maps[2] / (delta + EPS)
+                maps[3] = np.minimum(maps[4], 1.0)
         row.update(temb_rel_l1=temb, timestep_proj_rel_l1=proj,
                    polynomial=polynomial, delta=delta,
                    velocity_mean=float(maps[2].mean()), velocity_median=float(np.median(maps[2])),
@@ -109,15 +110,15 @@ class Recorder:
                    coefficients=self.poly.c.tolist(), eps=EPS,
                    proxy="timestep_proj",
                    velocity="normalized absolute CFG-weighted branch relative L1",
-                   sensitivity="velocity / (max(poly(proxy_rel_l1), 0) + eps), unclipped")
+                   sensitivity="min(velocity / (max(poly(proxy_rel_l1), 0) + eps), 1.0)")
         (out / "diagnostics.json").write_text(json.dumps(cfg, indent=2))
         with (out / "diagnostics.csv").open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(self.rows[0]))
             writer.writeheader()
             writer.writerows(self.rows)
-        c, u, velocity, sensitivity = np.stack(self.maps, axis=1)
+        c, u, velocity, sensitivity, sensitivity_raw = np.stack(self.maps, axis=1)
         np.savez_compressed(out / "diagnostics.npz", cond_rel_l1=c, uncond_rel_l1=u,
-                            velocity=velocity, sensitivity=sensitivity,
+                            velocity=velocity, sensitivity=sensitivity, sensitivity_raw=sensitivity_raw,
                             **{k: np.array([row[k] for row in self.rows]) for k in self.rows[0]})
 
 
