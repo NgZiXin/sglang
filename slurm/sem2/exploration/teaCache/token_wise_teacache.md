@@ -9,7 +9,7 @@ Let $p$ and $t$ be consecutive full recomputation steps. Write $m(x)$ for the me
 At each step $k>1$, compute the global proxy from Wan's projected timestep embedding $e_k$ and its fitted polynomial $P$.
 
 $$
-\delta_k=\max\left(0,P\left(\frac{m(e_k-e_{k-1})}{\max(m(e_{k-1}),\epsilon)}\right)\right),
+\delta_k=P\left(\frac{m(e_k-e_{k-1})}{m(e_{k-1})}\right),
 \qquad
 \Delta_{p,t}=\sum_{k=p+1}^{t}\delta_k.
 $$
@@ -19,7 +19,7 @@ For token $i$ and branch $b$, let $v^{(b)}_{k,i}$ be the output head's projected
 $$
 \hat s^{(b)}_{p,t,i} =
 \frac{\sum_{k=p+1}^{t}m(v^{(b)}_{k,i}-v^{(b)}_{k-1,i})}
-{\max(m(v^{(b)}_{p,i}),\epsilon)\,(\Delta_{p,t}+\epsilon)}.
+{m(v^{(b)}_{p,i})\,(\Delta_{p,t}+\epsilon)}.
 $$
 
 Combine the two branch estimates using normalized absolute CFG weights. At the default guidance scale $g=6$, the weights are $6/11$ and $5/11$.
@@ -29,6 +29,8 @@ $$
 \frac{|g|\hat s^{(\mathrm{cond})}_{p,t,i}
 +|g-1|\hat s^{(\mathrm{uncond})}_{p,t,i}}{|g|+|g-1|}.
 $$
+
+> **Implementation note.** The code uses `max(0, P(...))` to prevent negative proxy changes and `max(magnitude, ε)` on the reference embedding and velocity magnitudes to prevent division by zero.
 
 Use a sample only when $\Delta_{p,t}$ is finite and greater than $\epsilon$. Every full pass starts a new interval, even if the previous sample was invalid.
 
@@ -84,7 +86,7 @@ for t in range(1, 51):
         E[active] = 0
     if active == ALL:
         if reference is not None and t >= 5 and isfinite(delta_sum) and delta_sum > eps:
-            scale = maximum(mean_abs_channels(reference), eps)
+            scale = mean_abs_channels(reference)  # Safeguards described in Section 1
             estimate = cfg_weighted_mean(path / scale / (delta_sum + eps))
             if t <= 10:
                 samples.append(estimate)
